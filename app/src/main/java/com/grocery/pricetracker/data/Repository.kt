@@ -1,0 +1,347 @@
+package com.grocery.pricetracker.data
+
+import com.grocery.pricetracker.R
+import com.grocery.pricetracker.str
+import androidx.room.withTransaction
+import com.grocery.pricetracker.domain.normalizeProductName
+import com.grocery.pricetracker.model.Store
+import com.grocery.pricetracker.model.UnitType
+import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
+
+data class SavedLine(
+    val name: String,
+    val productId: Long?,
+    val quantity: Double,
+    val unitType: UnitType,
+    val unitPriceCents: Long,
+    val lineTotalCents: Long,
+)
+
+sealed interface BarcodeLink {
+    data object Saved : BarcodeLink
+    data object AlreadyOnProduct : BarcodeLink
+    data class UsedByOther(val productName: String) : BarcodeLink
+}
+
+sealed interface RenameResult {
+    data object Done : RenameResult
+    data class Error(val message: String) : RenameResult
+    /** Another product already has this name (or alias): offer to merge the two. */
+    data class Conflict(val other: Product, val newName: String) : RenameResult
+}
+
+data class BarcodeLookup(
+    val code: String,
+    val product: Product,
+    val history: List<PricePoint>,
+    val shelf: ShelfCheck?,
+)
+
+class Repository(private val db: AppDatabase) {
+    private val dao = db.trackerDao()
+
+    fun observeSummaries(): Flow<List<ProductSummary>> = dao.observeSummaries()
+
+    fun observeProducts(): Flow<List<Product>> = dao.observeProducts()
+
+    fun observeProduct(id: Long): Flow<Product?> = dao.observeProduct(id)
+
+    fun observeHistory(id: Long): Flow<List<PricePoint>> = dao.observeHistory(id)
+
+    fun observeBarcodes(id: Long): Flow<List<Barcode>> = dao.observeBarcodes(id)
+
+    fun observeLatestShelf(id: Long): Flow<ShelfCheck?> = dao.observeLatestShelf(id)
+
+    suspend fun savePurchase(
+        store: Store,
+        date: LocalDate,
+        imagePaths: List<String>,
+        lines: List<SavedLine>,
+        externalId: String? = null,
+    ): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val purchaseId = dao.insertPurchase(
+            Purchase(
+                store = store,
+                purchasedAt = date.toEpochDay(),
+                imagePaths = imagePaths.joinToString("\n"),
+                createdAt = now,
+                externalId = externalId,
+            ),
+        )
+        for (line in lines) {
+            val productId = resolveProduct(line, now)
+            dao.insertLine(
+                PurchaseLine(
+                    purchaseId = purchaseId,
+                    productId = productId,
+                    rawName = line.name.trim(),
+                    quantity = line.quantity,
+                    unitType = line.unitType,
+                    unitPriceCents = line.unitPriceCents,
+                    lineTotalCents = line.lineTotalCents,
+                ),
+            )
+        }
+        purchaseId
+    }
+
+    private suspend fun resolveProduct(line: SavedLine, now: Long): Long {
+        line.productId?.let { return it }
+        val normalized = normalizeProductName(line.name)
+        findByName(normalized)?.let { return it.id }
+        return dao.insertProduct(
+            Product(
+                name = line.name.trim(),
+                normalizedName = normalized,
+                unitType = line.unitType,
+                createdAt = now,
+            ),
+        )
+    }
+
+    suspend fun createProduct(name: String, unitType: UnitType): Long {
+        val normalized = normalizeProductName(name)
+        findByName(normalized)?.let { return it.id }
+        return dao.insertProduct(
+            Product(
+                name = name.trim(),
+                normalizedName = normalized,
+                unitType = unitType,
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /** A product by its name or one of its aliases (normalized). */
+    private suspend fun findByName(normalized: String): Product? =
+        dao.findByNormalized(normalized) ?: dao.findAlias(normalized)?.let { dao.getProduct(it.productId) }
+
+    fun observeAliases(productId: Long): Flow<List<ProductAlias>> = dao.observeAliases(productId)
+
+    fun observeAllAliases(): Flow<List<ProductAlias>> = dao.observeAllAliases()
+
+    suspend fun removeAlias(normalized: String) = dao.deleteAlias(normalized)
+
+    suspend fun renameProduct(id: Long, name: String): RenameResult {
+        val trimmed = name.trim()
+        if (trimmed.length < 2) return RenameResult.Error(str(R.string.err_name_too_short))
+        val normalized = normalizeProductName(trimmed)
+        val existing = findByName(normalized)
+        if (existing != null && existing.id != id) return RenameResult.Conflict(existing, trimmed)
+        db.withTransaction {
+            dao.deleteAlias(normalized) // renamed to one of its own aliases
+            dao.renameProduct(id, trimmed, normalized)
+        }
+        return RenameResult.Done
+    }
+
+    /**
+     * Merges product [dropId] into [keepId]: purchases, barcodes, shelf prices and aliases move over,
+     * the product gets [mainName], and [aliasName] is kept as its alias. Returns the dropped
+     * product's image path when it is no longer used, so the caller can delete the file.
+     */
+    suspend fun mergeProducts(keepId: Long, dropId: Long, mainName: String, aliasName: String): String? =
+        db.withTransaction {
+            val keep = dao.getProduct(keepId) ?: return@withTransaction null
+            val drop = dao.getProduct(dropId) ?: return@withTransaction null
+            dao.moveLines(dropId, keepId)
+            dao.moveBarcodes(dropId, keepId)
+            dao.moveShelfChecks(dropId, keepId)
+            dao.moveAliases(dropId, keepId)
+            dao.deleteProduct(dropId)
+            val mainNormalized = normalizeProductName(mainName)
+            dao.deleteAlias(mainNormalized)
+            dao.renameProduct(keepId, mainName.trim(), mainNormalized)
+            for (n in listOf(aliasName, keep.name, drop.name)) {
+                val normalized = normalizeProductName(n)
+                if (normalized != mainNormalized && dao.findAlias(normalized) == null) {
+                    dao.insertAlias(ProductAlias(normalized, keepId, n.trim()))
+                }
+            }
+            if (keep.imagePath.isNullOrBlank() && !drop.imagePath.isNullOrBlank()) {
+                dao.setImagePath(keepId, drop.imagePath)
+                null
+            } else {
+                drop.imagePath?.takeIf { it != keep.imagePath }
+            }
+        }
+
+    suspend fun deleteProduct(id: Long) = db.withTransaction {
+        val purchaseIds = dao.purchaseIdsForProduct(id)
+        dao.deleteProduct(id)
+        for (purchaseId in purchaseIds) {
+            if (dao.countLinesForPurchase(purchaseId) == 0) {
+                dao.deletePurchase(purchaseId)
+            }
+        }
+    }
+
+    suspend fun updateLine(
+        lineId: Long,
+        quantity: Double,
+        unitType: UnitType,
+        unitPriceCents: Long,
+        lineTotalCents: Long,
+        date: LocalDate,
+    ) = db.withTransaction {
+        val line = dao.getLine(lineId) ?: return@withTransaction
+        dao.updateLine(
+            line.copy(
+                quantity = quantity,
+                unitType = unitType,
+                unitPriceCents = unitPriceCents,
+                lineTotalCents = lineTotalCents,
+            ),
+        )
+        dao.updatePurchaseDate(line.purchaseId, date.toEpochDay())
+    }
+
+    suspend fun deleteLine(lineId: Long) = db.withTransaction {
+        val line = dao.getLine(lineId) ?: return@withTransaction
+        dao.deleteLine(lineId)
+        if (dao.countLinesForPurchase(line.purchaseId) == 0) {
+            dao.deletePurchase(line.purchaseId)
+        }
+        if (dao.countLinesForProduct(line.productId) == 0 && dao.countBarcodes(line.productId) == 0) {
+            dao.deleteProduct(line.productId)
+        }
+    }
+
+    suspend fun addBarcode(productId: Long, rawCode: String): BarcodeLink {
+        val code = rawCode.trim()
+        if (code.length < 4) return BarcodeLink.UsedByOther(str(R.string.err_barcode_too_short))
+        val existing = dao.findBarcode(code)
+        if (existing != null) {
+            if (existing.productId == productId) return BarcodeLink.AlreadyOnProduct
+            val other = dao.getProduct(existing.productId)
+            return BarcodeLink.UsedByOther(other?.name ?: str(R.string.other_product))
+        }
+        dao.insertBarcode(Barcode(code = code, productId = productId))
+        return BarcodeLink.Saved
+    }
+
+    suspend fun removeBarcode(code: String) {
+        dao.deleteBarcode(code)
+    }
+
+    suspend fun lookupBarcode(rawCode: String): BarcodeLookup? {
+        val code = rawCode.trim()
+        val barcode = dao.findBarcode(code) ?: return null
+        val product = dao.getProduct(barcode.productId) ?: return null
+        return BarcodeLookup(
+            code = code,
+            product = product,
+            history = dao.history(product.id),
+            shelf = dao.latestShelf(product.id),
+        )
+    }
+
+    suspend fun saveShelf(productId: Long, priceCents: Long, unitType: UnitType, store: Store?) {
+        dao.insertShelf(
+            ShelfCheck(
+                productId = productId,
+                priceCents = priceCents,
+                unitType = unitType,
+                store = store,
+                checkedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun getProduct(id: Long): Product? = dao.getProduct(id)
+
+    suspend fun setProductImage(id: Long, path: String?) = dao.setImagePath(id, path)
+
+    /** Fills in a product photo only when that product does not already have one. */
+    suspend fun attachPhotoIfMissing(id: Long, path: String, url: String?) =
+        dao.attachPhotoIfMissing(id, path, url)
+
+    suspend fun productsMissingPhotos() = dao.allProducts().filter { it.imagePath.isNullOrBlank() }
+
+    suspend fun externalIds(): Set<String> = (dao.externalIds() + dao.ignoredIds()).toSet()
+
+    /**
+     * Saves a synced receipt. Skips it when it has no items, or links it to an order that was
+     * imported from a screenshot with the same store, day and total. Returns true if saved.
+     */
+    suspend fun importSynced(
+        store: Store,
+        externalId: String,
+        date: LocalDate,
+        lines: List<SavedLine>,
+    ): Boolean {
+        if (lines.isEmpty()) return false
+        val total = lines.sumOf { it.lineTotalCents }
+        val duplicate = dao.findUnsyncedPurchase(store, date.toEpochDay(), total)
+        if (duplicate != null) {
+            dao.setExternalId(duplicate, externalId)
+            return false
+        }
+        savePurchase(store, date, emptyList(), lines, externalId)
+        return true
+    }
+
+    suspend fun deleteOrders(ids: Collection<Long>) {
+        for (id in ids) deleteOrder(id)
+    }
+
+    /** An order imported earlier (e.g. from a screenshot) that matches a synced receipt. */
+    suspend fun findUnsyncedPurchase(store: Store, date: LocalDate, totalCents: Long): Long? =
+        dao.findUnsyncedPurchase(store, date.toEpochDay(), totalCents)
+
+    suspend fun linkExternal(purchaseId: Long, externalId: String) = dao.setExternalId(purchaseId, externalId)
+
+    fun observeOrders(): Flow<List<OrderSummary>> = dao.observeOrders()
+
+    fun observePurchase(id: Long): Flow<Purchase?> = dao.observePurchase(id)
+
+    fun observeOrderLines(id: Long): Flow<List<OrderLine>> = dao.observeOrderLines(id)
+
+    suspend fun updateOrder(id: Long, store: Store, date: LocalDate) =
+        dao.updatePurchase(id, store, date.toEpochDay())
+
+    /** Deletes the order, its screenshots, and products left with no purchases and no barcode. */
+    suspend fun deleteOrder(id: Long) {
+        val images = db.withTransaction {
+            val purchase = dao.getPurchase(id) ?: return@withTransaction emptyList()
+            val productIds = dao.productIdsForPurchase(id)
+            purchase.externalId?.let { dao.insertIgnored(IgnoredReceipt(it, System.currentTimeMillis())) }
+            dao.deletePurchase(id)
+            for (productId in productIds) {
+                if (dao.countLinesForProduct(productId) == 0 && dao.countBarcodes(productId) == 0) {
+                    dao.deleteProduct(productId)
+                }
+            }
+            purchase.imagePaths.split('\n').filter { it.isNotBlank() }
+        }
+        images.forEach { java.io.File(it).delete() }
+    }
+
+    suspend fun exportData(): BackupData = db.withTransaction {
+        BackupData(
+            dao.allProducts(), dao.allPurchases(), dao.allLines(), dao.allBarcodes(), dao.allShelfChecks(),
+            dao.allAliases(),
+        )
+    }
+
+    /** Replaces every record with the backup's. Returns the number of products imported. */
+    suspend fun importData(data: BackupData): Int {
+        db.withTransaction {
+            dao.clearShelfChecks()
+            dao.clearAliases()
+            dao.clearBarcodes()
+            dao.clearLines()
+            dao.clearPurchases()
+            dao.clearProducts()
+            dao.insertProducts(data.products)
+            dao.insertPurchases(data.purchases)
+            dao.insertLines(data.lines)
+            dao.insertBarcodes(data.barcodes)
+            dao.insertShelfChecks(data.shelfChecks)
+            dao.insertAliases(data.aliases)
+        }
+        return data.products.size
+    }
+}

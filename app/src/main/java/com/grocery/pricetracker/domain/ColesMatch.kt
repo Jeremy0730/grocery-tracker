@@ -1,0 +1,140 @@
+package com.grocery.pricetracker.domain
+
+/** A Coles catalogue row, trimmed to what photo matching needs. */
+data class CatalogueHit(
+    val id: Int,
+    val name: String,
+    val brand: String,
+    val size: String,
+    val description: String,
+    val uri: String,
+    val weighted: Boolean,
+)
+
+/**
+ * Picks the Coles catalogue row that actually matches a product name.
+ * Size and flavour conflicts are rejected so a close-but-wrong product is left without a photo.
+ */
+object ColesMatch {
+    private val stop = setOf(
+        "the", "a", "an", "of", "with", "and", "or", "for", "per", "kg", "each",
+        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx",
+    )
+    private val flavours = setOf(
+        "passionfruit", "strawberry", "mango", "vanilla", "chocolate", "choc",
+        "blueberry", "raspberry", "lemon", "honey", "caramel", "fig", "mint",
+        "coconut", "garlic", "chilli", "chili", "kimchi", "salted", "caramelised",
+        "caramelized", "pistachio", "pistachios", "cookies", "cream", "brownie",
+        "affogato", "sriracha", "tropical", "eucalyptus", "bacon", "pumpkin",
+        "spinach", "pineapple", "passion",
+    )
+    private val measureRe = Regex("""(\d+(?:\.\d+)?)\s*(ml|l|kg|g|m)\b""")
+    private val packRe = Regex("""(\d+)\s*(?:pack|pk)\b""")
+    private val nonWord = Regex("""[^a-z0-9.+]+""")
+    private val spaces = Regex("""\s+""")
+    private val litreJoin = Regex("""(\d)\s*l\b""")
+
+    private const val CDN = "https://cdn.productimages.coles.com.au/productimages/"
+
+    fun meaningfulTokens(text: String): Set<String> = tokens(text)
+
+    /** Highest-scoring hit at or above the acceptance line, or null when nothing is close enough. */
+    fun best(query: String, items: List<CatalogueHit>): CatalogueHit? {
+        return items.take(24).mapIndexedNotNull { index, item ->
+            val value = score(query, item, index)
+            if (value >= 0.55) value to item else null
+        }.maxByOrNull { it.first }?.second
+    }
+
+    fun imageUrl(uri: String): String =
+        if (uri.startsWith("http")) uri else CDN + uri.trimStart('/')
+
+    private fun squash(text: String): String {
+        var t = text.lowercase().replace("'", "").replace("’", "").replace("&", " and ")
+        t = t.replace("litres", "l").replace("litre", "l").replace("liter", "l")
+        t = litreJoin.replace(t) { it.groupValues[1] + "l" }
+        t = nonWord.replace(t, " ")
+        return spaces.replace(t, " ").trim()
+    }
+
+    private fun tokens(text: String): Set<String> {
+        val out = mutableSetOf<String>()
+        for (raw in squash(text).split(' ')) {
+            val word = raw.trim('.')
+            if (word in stop || word.length <= 1 || word.all { it.isDigit() }) continue
+            out += word
+            if (word.endsWith('s') && word.length > 4) out += word.dropLast(1)
+        }
+        return out
+    }
+
+    private fun measures(text: String): List<Pair<String, Double>> {
+        return measureRe.findAll(squash(text)).map { match ->
+            var value = match.groupValues[1].toDouble()
+            var unit = match.groupValues[2]
+            if (unit == "l") {
+                value *= 1000
+                unit = "ml"
+            } else if (unit == "kg") {
+                value *= 1000
+                unit = "g"
+            }
+            unit to value
+        }.toList()
+    }
+
+    private fun packCount(text: String): Int? =
+        packRe.find(squash(text))?.groupValues?.get(1)?.toInt()
+
+    private fun flavoursOf(text: String): Set<String> {
+        val words = squash(text).split(' ').toSet()
+        val found = flavours.mapNotNull { flavour ->
+            if (flavour !in words) null else if (flavour == "chilli") "chili" else flavour
+        }.toMutableSet()
+        if ("choc" in found) found += "chocolate"
+        found.remove("choc")
+        return found
+    }
+
+    private fun close(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) <= maxOf(1.0, 0.08 * maxOf(a, b))
+
+    private fun sizeConflict(query: String, productText: String): Boolean {
+        if ("per kg" in squash(query)) return false
+        val qPacks = packCount(query)
+        val pPacks = packCount(productText)
+        if (qPacks != null && pPacks != null && qPacks != pPacks) return true
+        val qMeasures = measures(query)
+        val pMeasures = measures(productText)
+        if (qMeasures.isEmpty() || pMeasures.isEmpty()) return false
+        for ((unit, value) in qMeasures) {
+            val same = pMeasures.filter { it.first == unit }.map { it.second }
+            if (same.isNotEmpty() && same.none { close(value, it) }) return true
+        }
+        return false
+    }
+
+    private fun score(query: String, product: CatalogueHit, rank: Int): Double {
+        val blob = listOf(product.brand, product.name, product.size, product.description).joinToString(" ")
+        if (sizeConflict(query, blob)) return 0.0
+        val qFlav = flavoursOf(query)
+        val pFlav = flavoursOf(blob)
+        if (qFlav.isNotEmpty() && pFlav.isNotEmpty() && qFlav.none { it in pFlav }) return 0.0
+        val qTokens = tokens(query)
+        val pTokens = tokens(blob)
+        if (qTokens.isEmpty()) return 0.0
+        val shared = qTokens.intersect(pTokens)
+        if (shared.size < minOf(2, qTokens.size)) return 0.0
+        var overlap = shared.size.toDouble() / qTokens.size
+        if (qFlav.isNotEmpty() && qFlav.none { it in pFlav }) overlap -= 0.35
+        val qMeasures = if ("per kg" in squash(query)) emptyList() else measures(query)
+        if (qMeasures.any { (unit, value) -> measures(blob).any { it.first == unit && close(value, it.second) } }) {
+            overlap += 0.12
+        }
+        val squashed = squash(blob)
+        if ("per kg" in squash(query) && (product.weighted || "per kg" in squashed || "approx" in squashed)) {
+            overlap += 0.08
+        }
+        overlap += maxOf(0.0, 0.04 - rank * 0.004)
+        return overlap
+    }
+}
