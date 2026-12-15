@@ -40,7 +40,11 @@ class ColesSync(private val webSession: WebSession?) {
         };
     """.trimIndent()
 
-    /** Reads orders not in [known], slowly, handing each to [onReceipt] as soon as it is read. */
+    /**
+     * Reads orders not in [known], one request at a time. The list is paged at 50. Receipts are then read in
+     * random order: a short pause after each one, and about one in four waits a few seconds longer.
+     * Stops if Coles starts refusing requests (BlockedException).
+     */
     suspend fun sync(
         known: Set<String>,
         maxReceipts: Int = 500,
@@ -49,7 +53,7 @@ class ColesSync(private val webSession: WebSession?) {
     ): Int {
         val entries = mutableListOf<JSONObject>()
         val seen = mutableSetOf<String>()
-        val pageSize = 20
+        val pageSize = 50
         for (page in 1..50) {
             progress(str(R.string.sync_read_list_page, page))
             val text = call(
@@ -66,14 +70,10 @@ class ColesSync(private val webSession: WebSession?) {
             if (entries.size >= maxReceipts) break
             if (page * pageSize >= root.optInt("totalNoOfOrders", Int.MAX_VALUE)) break
             if (orders.length() < pageSize) break
-            // A person does not flip order-list pages every couple of seconds.
-            politePause(12_000, 8_000)
+            delay(LIST_PAUSE_MS)
         }
-        val todo = entries.take(maxReceipts)
+        val todo = entries.take(maxReceipts).shuffled()
         for ((index, entry) in todo.withIndex()) {
-            // One order detail, then a long uneven gap. Every fourth order, stop for a bit longer.
-            if (index > 0 && index % 4 == 0) politePause(30_000, 20_000)
-            politePause(14_000, 10_000)
             progress(str(R.string.sync_read_order, index + 1, todo.size))
             val root = fetchOrderPage(entry)
             val order = findOrder(root)
@@ -86,6 +86,10 @@ class ColesSync(private val webSession: WebSession?) {
                 receiptTotalCents = entry.optJSONObject("orderAttributes")?.let { cents(it.optDouble("orderTotalPrice", Double.NaN)) },
                 imageUrls = parsed.map { it.second },
             ))
+            delay(DETAIL_PAUSE_MS)
+            if (Random.nextDouble() < STUMBLE_CHANCE) {
+                delay(STUMBLE_BASE_MS + Random.nextLong(STUMBLE_RANDOM_MS))
+            }
         }
         return todo.size
     }
@@ -173,4 +177,12 @@ class ColesSync(private val webSession: WebSession?) {
     private fun parseDate(text: String): LocalDate? =
         runCatching { OffsetDateTime.parse(text).toLocalDate() }.getOrNull()
             ?: runCatching { LocalDate.parse(text.take(10)) }.getOrNull()
+
+    private companion object {
+        const val LIST_PAUSE_MS = 600L
+        const val DETAIL_PAUSE_MS = 500L
+        const val STUMBLE_CHANCE = 0.25
+        const val STUMBLE_BASE_MS = 1_000L
+        const val STUMBLE_RANDOM_MS = 5_000L
+    }
 }
