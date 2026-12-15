@@ -50,9 +50,13 @@ class ColesSync(private val webSession: WebSession?) {
         maxReceipts: Int = 500,
         progress: (String) -> Unit,
         onReceipt: suspend (SyncedReceipt) -> Unit,
+        onStore: suspend (externalId: String, storeName: String) -> Unit = { _, _ -> },
+        needStore: Set<String> = emptySet(),
     ): Int {
         val entries = mutableListOf<JSONObject>()
+        val storeEntries = mutableListOf<JSONObject>()
         val seen = mutableSetOf<String>()
+        val waiting = needStore.toMutableSet()
         val pageSize = 50
         for (page in 1..50) {
             progress(str(R.string.sync_read_list_page, page))
@@ -64,12 +68,25 @@ class ColesSync(private val webSession: WebSession?) {
             val fresh = (0 until orders.length()).map { orders.getJSONObject(it) }
                 .filter { seen.add(it.optString("transactionId")) }
             if (fresh.isEmpty()) break
+            for (order in fresh) {
+                val id = externalId(order)
+                storeLabel(order)?.let {
+                    onStore(id, it)
+                    waiting.remove(id)
+                }
+            }
             val newOnes = fresh.filter { externalId(it) !in known && !it.optJSONObject("orderAttributes").isReturn() }
             entries += newOnes
-            if (newOnes.isEmpty() && fresh.all { externalId(it) in known }) break
-            if (entries.size >= maxReceipts) break
-            if (page * pageSize >= root.optInt("totalNoOfOrders", Int.MAX_VALUE)) break
-            if (orders.length() < pageSize) break
+            for (order in fresh) {
+                val id = externalId(order)
+                if (id in waiting && !order.optJSONObject("orderAttributes").isReturn()) {
+                    storeEntries += order
+                    waiting.remove(id)
+                }
+            }
+            val listDone = page * pageSize >= root.optInt("totalNoOfOrders", Int.MAX_VALUE) || orders.length() < pageSize
+            val caughtUp = newOnes.isEmpty() && fresh.all { externalId(it) in known } && waiting.isEmpty()
+            if ((entries.size >= maxReceipts && waiting.isEmpty()) || caughtUp || listDone) break
             delay(LIST_PAUSE_MS)
         }
         val todo = entries.take(maxReceipts).shuffled()
@@ -81,17 +98,28 @@ class ColesSync(private val webSession: WebSession?) {
             onReceipt(SyncedReceipt(
                 externalId = externalId(entry),
                 date = parseDate(entry.optString("orderPlacementTime")),
-                storeName = entry.optString("storeName").ifBlank { null },
+                storeName = storeLabel(entry) ?: storeLabel(order),
                 items = parsed.map { it.first },
                 receiptTotalCents = entry.optJSONObject("orderAttributes")?.let { cents(it.optDouble("orderTotalPrice", Double.NaN)) },
                 imageUrls = parsed.map { it.second },
             ))
-            delay(DETAIL_PAUSE_MS)
-            if (Random.nextDouble() < STUMBLE_CHANCE) {
-                delay(STUMBLE_BASE_MS + Random.nextLong(STUMBLE_RANDOM_MS))
-            }
+            pauseBetweenReceipts()
+        }
+        val storeTodo = storeEntries.take(maxReceipts).shuffled()
+        for ((index, entry) in storeTodo.withIndex()) {
+            progress(str(R.string.sync_read_order, index + 1, storeTodo.size))
+            val order = findOrder(fetchOrderPage(entry))
+            storeLabel(order)?.let { onStore(externalId(entry), it) }
+            pauseBetweenReceipts()
         }
         return todo.size
+    }
+
+    private suspend fun pauseBetweenReceipts() {
+        delay(DETAIL_PAUSE_MS)
+        if (Random.nextDouble() < STUMBLE_CHANCE) {
+            delay(STUMBLE_BASE_MS + Random.nextLong(STUMBLE_RANDOM_MS))
+        }
     }
 
     private suspend fun fetchOrderPage(entry: JSONObject): JSONObject {
@@ -112,6 +140,9 @@ class ColesSync(private val webSession: WebSession?) {
             ?: "https://cdn.productimages.coles.com.au/productimages"
 
     private fun externalId(entry: JSONObject) = "COLES:" + entry.optString("transactionId").ifBlank { entry.optString("orderId") }
+
+    /** Branch on a list row or an order detail, such as "Darwin" or "Casuarina". */
+    private fun storeLabel(node: JSONObject?): String? = colesStoreName(node)
 
     private fun JSONObject?.isReturn() = this?.optBoolean("return") == true
 
@@ -185,4 +216,63 @@ class ColesSync(private val webSession: WebSession?) {
         const val STUMBLE_BASE_MS = 1_000L
         const val STUMBLE_RANDOM_MS = 5_000L
     }
+}
+
+/** Branch name from a Coles order list row or receipt, such as "Darwin" or "Coles Casuarina". */
+internal fun colesStoreName(node: JSONObject?): String? = node?.let { colesStoreName(it.toFields()) }
+
+internal fun colesStoreName(fields: Map<String, Any?>): String? = readColesStore(fields, 0)
+
+private fun JSONObject.toFields(): Map<String, Any?> {
+    val out = LinkedHashMap<String, Any?>()
+    val names = keys()
+    while (names.hasNext()) {
+        val key = names.next()
+        val value = opt(key)
+        out[key] = if (value is JSONObject) value.toFields() else value
+    }
+    return out
+}
+
+private val colesStoreNameKeys = listOf(
+    "storeName", "fulfilmentStoreName", "fulfillmentStoreName",
+    "pickupStoreName", "locationName", "siteName", "branchName", "outletName",
+)
+
+private val colesStoreObjects = setOf(
+    "store", "fulfilmentStore", "fulfillmentStore", "fulfilment", "fulfillment",
+    "location", "site", "pickupLocation", "orderAttributes", "attributes",
+)
+
+private val colesSkipBranches = setOf("items", "orderItem", "products", "imageUris", "images")
+
+private fun readColesStore(node: Map<String, Any?>, depth: Int): String? {
+    if (depth > 6) return null
+    for (key in colesStoreNameKeys) {
+        colesText(node[key])?.let { return it }
+    }
+    colesText(node["store"])?.let { return it }
+    for ((key, value) in node) {
+        if (key in colesSkipBranches) continue
+        val child = value as? Map<*, *> ?: continue
+        @Suppress("UNCHECKED_CAST")
+        val fields = child as Map<String, Any?>
+        readColesStore(fields, depth + 1)?.let { return it }
+        if (key in colesStoreObjects) {
+            colesText(fields["name"])?.let { return it }
+            colesText(fields["displayName"])?.let { return it }
+            colesText(fields["suburb"])?.let { return it }
+        }
+    }
+    return null
+}
+
+private fun colesText(value: Any?): String? {
+    if (value !is String) return null
+    val text = value.trim().replace(Regex("\\s+"), " ")
+    if (text.length !in 2..60) return null
+    if (text.equals("coles", ignoreCase = true)) return null
+    if (text.any { it == '{' || it == '<' }) return null
+    if (text.all { it.isDigit() || it == '-' }) return null
+    return text
 }

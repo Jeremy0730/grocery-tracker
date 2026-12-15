@@ -1,6 +1,7 @@
 package com.grocery.pricetracker.ui
 
 import androidx.compose.ui.res.stringResource
+import com.grocery.pricetracker.DatePrefs
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.str
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +29,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -36,8 +43,12 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +74,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +83,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,8 +99,6 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-private fun monthFormat() = DateTimeFormatter.ofPattern(str(R.string.month_pattern), Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +120,7 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
     val selecting = selected.isNotEmpty()
     var confirmDelete by remember { mutableStateOf(false) }
     var rangeMenu by remember { mutableStateOf(false) }
+    var spendOpen by rememberSaveable { mutableStateOf(false) }
     var storeMenu by remember { mutableStateOf(false) }
     var customPicker by remember { mutableStateOf(false) }
 
@@ -190,9 +204,34 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
                         }
                     }
                     Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeaderStat(stringResource(R.string.stat_spent), Money.format(shown.sumOf { it.totalCents }), Modifier.weight(1.2f))
-                        HeaderStat(stringResource(R.string.orders), stringResource(R.string.count_orders, shown.size), Modifier.weight(1f))
-                        HeaderStat(stringResource(R.string.items), stringResource(R.string.count_items, shown.sumOf { it.itemCount }), Modifier.weight(1f))
+                        HeaderStat(
+                            stringResource(R.string.stat_spent),
+                            Money.format(shown.sumOf { it.totalCents }),
+                            Modifier.weight(1.3f),
+                            icon = Icons.Outlined.Payments,
+                            trailing = if (spendOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            onClickLabel = stringResource(if (spendOpen) R.string.spend_collapse else R.string.spend_expand),
+                            onClick = { spendOpen = !spendOpen },
+                        )
+                        HeaderStat(
+                            stringResource(R.string.orders),
+                            stringResource(R.string.count_orders, shown.size),
+                            Modifier.weight(1f),
+                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                        )
+                        HeaderStat(
+                            stringResource(R.string.items),
+                            stringResource(R.string.count_items, shown.sumOf { it.itemCount }),
+                            Modifier.weight(1f),
+                            icon = Icons.Outlined.ShoppingBag,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = spendOpen,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        SpendPanel(shown, from, to, vm.orderRange.toSpendPreset())
                     }
                 }
             }
@@ -212,10 +251,10 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
                 item { EmptyOrders(hasAny = orders.isNotEmpty()) }
             }
             var lastMonth: String? = null
-            val monthSums = shown.groupBy { LocalDate.ofEpochDay(it.purchasedAt).format(monthFormat()) }
+            val monthSums = shown.groupBy { DatePrefs.formatMonth(LocalDate.ofEpochDay(it.purchasedAt)) }
                 .mapValues { (_, list) -> list.sumOf { it.totalCents } }
             for (order in shown) {
-                val month = LocalDate.ofEpochDay(order.purchasedAt).format(monthFormat())
+                val month = DatePrefs.formatMonth(LocalDate.ofEpochDay(order.purchasedAt))
                 if (month != lastMonth) {
                     lastMonth = month
                     item(key = "m$month") {
@@ -333,8 +372,36 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
             DateRangePicker(
                 state = state,
                 title = { Text(stringResource(R.string.pick_range), modifier = Modifier.padding(start = 24.dp, top = 16.dp)) },
+                headline = {
+                    RangeHeadline(
+                        startMillis = state.selectedStartDateMillis,
+                        endMillis = state.selectedEndDateMillis,
+                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, bottom = 12.dp),
+                    )
+                },
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RangeHeadline(startMillis: Long?, endMillis: Long?, modifier: Modifier = Modifier) {
+    val startText = startMillis?.toUtcDate()?.let { DatePrefs.format(it) } ?: stringResource(R.string.range_start)
+    val endText = endMillis?.toUtcDate()?.let { DatePrefs.format(it) } ?: stringResource(R.string.range_end)
+    val joined = "$startText – $endText"
+    val style = MaterialTheme.typography.titleLarge
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val measurer = rememberTextMeasurer()
+        val fits = measurer.measure(joined, style).size.width <= with(LocalDensity.current) { maxWidth.toPx() }
+        if (fits) {
+            Text(joined, style = style, maxLines = 1)
+        } else {
+            Column {
+                Text(startText, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(endText, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

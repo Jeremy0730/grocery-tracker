@@ -121,6 +121,16 @@
     <string name="custom_range">Custom range…</string>
     <string name="only_store">Only %1$s</string>
     <string name="stat_spent">Spent</string>
+    <string name="spend_chart">Spending</string>
+    <string name="spend_by_store">By store</string>
+    <string name="spend_peak">Peak %1$s</string>
+    <string name="spend_bar">%1$s · %2$s</string>
+    <string name="spend_span">%1$s – %2$s · %3$s</string>
+    <string name="spend_scroll">Swipe sideways</string>
+    <string name="spend_share">%1$d%%</string>
+    <string name="spend_empty">No spending in this range</string>
+    <string name="spend_expand">Show spending details</string>
+    <string name="spend_collapse">Hide spending details</string>
     <string name="selected_orders">%1$s selected</string>
     <string name="select_none">Select none</string>
     <string name="select_all">Select all</string>
@@ -128,6 +138,8 @@
     <string name="delete_orders_title">Delete %1$s orders?</string>
     <string name="delete_orders_text">Total %1$s. Their purchases and screenshots will be deleted, and so will products with no other purchases and no barcode.\n\nOrders synced from a website won\'t be imported again after deletion.</string>
     <string name="pick_range">Choose a date range</string>
+    <string name="range_start">Start date</string>
+    <string name="range_end">End date</string>
     <string name="no_orders_in_range">No orders in this range</string>
     <string name="no_orders">No orders yet</string>
     <string name="hint_try_other">Try another date range or store.</string>
@@ -250,6 +262,7 @@
     <string name="language_en">English</string>
     <string name="language_zh">简体中文</string>
     <string name="language_hint">Android 13 or later is needed to switch language in the app; otherwise it follows the system.</string>
+    <string name="date_format">Date format</string>
     <string name="version">Version</string>
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking…</string>

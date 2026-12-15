@@ -59,6 +59,7 @@ class Repository(private val db: AppDatabase) {
         imagePaths: List<String>,
         lines: List<SavedLine>,
         externalId: String? = null,
+        storeName: String? = null,
     ): Long = db.withTransaction {
         val now = System.currentTimeMillis()
         val purchaseId = dao.insertPurchase(
@@ -68,6 +69,7 @@ class Repository(private val db: AppDatabase) {
                 imagePaths = imagePaths.joinToString("\n"),
                 createdAt = now,
                 externalId = externalId,
+                storeName = storeName?.trim()?.ifEmpty { null },
             ),
         )
         for (line in lines) {
@@ -262,6 +264,10 @@ class Repository(private val db: AppDatabase) {
 
     suspend fun externalIds(): Set<String> = (dao.externalIds() + dao.ignoredIds()).toSet()
 
+    /** Synced orders that still have no branch, so the next sync can fill the name in. */
+    suspend fun externalIdsMissingStore(store: Store): Set<String> =
+        dao.externalIdsMissingStore(store).filter { it.isNotBlank() }.toSet()
+
     /**
      * Saves a synced receipt. Skips it when it has no items, or links it to an order that was
      * imported from a screenshot with the same store, day and total. Returns true if saved.
@@ -271,16 +277,26 @@ class Repository(private val db: AppDatabase) {
         externalId: String,
         date: LocalDate,
         lines: List<SavedLine>,
+        storeName: String? = null,
     ): Boolean {
         if (lines.isEmpty()) return false
         val total = lines.sumOf { it.lineTotalCents }
+        val name = storeName?.trim()?.ifEmpty { null }
         val duplicate = dao.findUnsyncedPurchase(store, date.toEpochDay(), total)
         if (duplicate != null) {
             dao.setExternalId(duplicate, externalId)
+            if (name != null) dao.setStoreName(externalId, name)
             return false
         }
-        savePurchase(store, date, emptyList(), lines, externalId)
+        savePurchase(store, date, emptyList(), lines, externalId, name)
         return true
+    }
+
+    /** Writes the branch onto an order that was imported earlier. No row yet means nothing to update. */
+    suspend fun rememberStore(externalId: String, storeName: String) {
+        val name = storeName.trim()
+        if (externalId.isBlank() || name.isEmpty()) return
+        dao.setStoreName(externalId, name)
     }
 
     suspend fun deleteOrders(ids: Collection<Long>) {

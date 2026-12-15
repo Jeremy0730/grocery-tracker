@@ -18,6 +18,7 @@ class GroceryApp : Application() {
         super.onCreate()
         AppText.context = this
         com.grocery.pricetracker.ui.ThemePrefs.load(this)
+        DatePrefs.load(this)
         // Lets Chrome DevTools inspect the in-app pages, in debug builds only.
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)

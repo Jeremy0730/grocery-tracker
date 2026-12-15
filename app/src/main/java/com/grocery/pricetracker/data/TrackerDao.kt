@@ -148,7 +148,8 @@ interface TrackerDao {
     @Query(
         """
         SELECT pu.id AS id, pu.store AS store, pu.purchasedAt AS purchasedAt, pu.imagePaths AS imagePaths,
-          COUNT(pl.id) AS itemCount, COALESCE(SUM(pl.lineTotalCents), 0) AS totalCents
+          COUNT(pl.id) AS itemCount, COALESCE(SUM(pl.lineTotalCents), 0) AS totalCents,
+          pu.storeName AS storeName
         FROM purchases pu
         LEFT JOIN purchase_lines pl ON pl.purchaseId = pu.id
         GROUP BY pu.id
@@ -236,6 +237,15 @@ interface TrackerDao {
 
     @Query(
         """
+        SELECT externalId FROM purchases
+        WHERE store = :store AND externalId IS NOT NULL AND externalId != ''
+          AND (storeName IS NULL OR TRIM(storeName) = '')
+        """,
+    )
+    suspend fun externalIdsMissingStore(store: Store): List<String>
+
+    @Query(
+        """
         SELECT pu.id FROM purchases pu
         LEFT JOIN purchase_lines pl ON pl.purchaseId = pu.id
         WHERE pu.externalId IS NULL AND pu.store = :store AND pu.purchasedAt = :day
@@ -248,6 +258,9 @@ interface TrackerDao {
 
     @Query("UPDATE purchases SET externalId = :externalId WHERE id = :id")
     suspend fun setExternalId(id: Long, externalId: String)
+
+    @Query("UPDATE purchases SET storeName = :storeName WHERE externalId = :externalId")
+    suspend fun setStoreName(externalId: String, storeName: String)
 
     @Query("UPDATE products SET imagePath = :path WHERE id = :id")
     suspend fun setImagePath(id: Long, path: String?)

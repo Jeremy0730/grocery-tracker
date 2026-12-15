@@ -1,5 +1,6 @@
 package com.grocery.pricetracker.data
 
+import com.grocery.pricetracker.DatePrefs
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.str
 import com.grocery.pricetracker.model.Store
@@ -14,6 +15,8 @@ data class BackupData(
     val barcodes: List<Barcode>,
     val shelfChecks: List<ShelfCheck>,
     val aliases: List<ProductAlias> = emptyList(),
+    val dateOrder: String? = null,
+    val dateSeparator: String? = null,
 )
 
 object Backup {
@@ -35,6 +38,8 @@ object Backup {
         root.put("format", FORMAT)
         root.put("version", VERSION)
         root.put("exportedAt", System.currentTimeMillis())
+        root.put("dateOrder", DatePrefs.order.key)
+        root.put("dateSeparator", DatePrefs.separator.key)
         root.put("products", JSONArray(products.map {
             JSONObject().put("id", it.id).put("name", it.name).put("normalizedName", it.normalizedName)
                 .put("unitType", it.unitType.name).put("createdAt", it.createdAt)
@@ -45,6 +50,7 @@ object Backup {
             JSONObject().put("id", it.id).put("store", it.store.name).put("purchasedAt", it.purchasedAt)
                 .put("imagePaths", it.imagePaths).put("createdAt", it.createdAt)
                 .put("externalId", it.externalId ?: JSONObject.NULL)
+                .put("storeName", it.storeName ?: JSONObject.NULL)
         }))
         root.put("lines", JSONArray(lines.map {
             JSONObject().put("id", it.id).put("purchaseId", it.purchaseId).put("productId", it.productId)
@@ -82,7 +88,8 @@ object Backup {
             purchases = objects("purchases").map {
                 Purchase(it.getLong("id"), Store.valueOf(it.getString("store")), it.getLong("purchasedAt"),
                     it.optString("imagePaths"), it.getLong("createdAt"),
-                    if (it.isNull("externalId")) null else it.optString("externalId"))
+                    if (it.isNull("externalId")) null else it.optString("externalId").ifBlank { null },
+                    if (!it.has("storeName") || it.isNull("storeName")) null else it.optString("storeName").ifBlank { null })
             },
             lines = objects("lines").map {
                 PurchaseLine(it.getLong("id"), it.getLong("purchaseId"), it.getLong("productId"),
@@ -99,6 +106,8 @@ object Backup {
             aliases = objects("aliases").map {
                 ProductAlias(it.getString("normalizedName"), it.getLong("productId"), it.getString("name"))
             },
+            dateOrder = root.optString("dateOrder").ifBlank { null },
+            dateSeparator = root.optString("dateSeparator").ifBlank { null },
         )
     }
 }

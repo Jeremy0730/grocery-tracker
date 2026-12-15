@@ -56,6 +56,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grocery.pricetracker.DateOrder
+import com.grocery.pricetracker.DatePrefs
+import com.grocery.pricetracker.DateSeparator
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.sync.SyncService
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -183,6 +187,8 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
                 ThemeRow()
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 LanguageRow()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DateFormatRow()
             }
 
             SectionCard(title = stringResource(R.string.about)) {
@@ -302,6 +308,39 @@ private fun LanguageRow() {
                     onClick = {
                         open = false
                         LocaleHelper.set(context, tag)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DateFormatRow() {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val currentOrder = DatePrefs.order
+    val currentSeparator = DatePrefs.separator
+    val choices = listOf(
+        DateOrder.YMD to DateSeparator.DASH,
+        DateOrder.YMD to DateSeparator.SLASH,
+        DateOrder.DMY to DateSeparator.DASH,
+        DateOrder.DMY to DateSeparator.SLASH,
+        DateOrder.MDY to DateSeparator.DASH,
+        DateOrder.MDY to DateSeparator.SLASH,
+    )
+    Box {
+        SettingRow(Icons.Default.CalendarMonth, stringResource(R.string.date_format), DatePrefs.sample()) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            choices.forEach { (order, separator) ->
+                DropdownMenuItem(
+                    text = { Text(DatePrefs.sample(order, separator)) },
+                    trailingIcon = {
+                        if (order == currentOrder && separator == currentSeparator) Icon(Icons.Default.Check, null)
+                    },
+                    onClick = {
+                        open = false
+                        DatePrefs.set(context, order, separator)
                     },
                 )
             }

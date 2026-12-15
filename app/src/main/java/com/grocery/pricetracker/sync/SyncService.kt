@@ -93,17 +93,24 @@ class SyncService : Service() {
                 final = SyncStatus(Store.COLES, false, str(R.string.photo_done, attached), attached)
             } else {
             val known = repo.externalIds()
+            val needStore = if (store == Store.COLES) repo.externalIdsMissingStore(Store.COLES) else emptySet()
             val onReceipt: suspend (SyncedReceipt) -> Unit = { r ->
                 val lines = r.items.map {
                     SavedLine(it.name, null, it.quantity, it.unitType, it.unitPriceCents, it.lineTotalCents)
                 }
-                if (repo.importSynced(store, r.externalId, r.date ?: LocalDate.now(), lines)) imported++
+                if (repo.importSynced(store, r.externalId, r.date ?: LocalDate.now(), lines, r.storeName)) imported++
             }
             val progress: (String) -> Unit = { msg ->
                 update(SyncStatus(store, true, str(R.string.sync_progress_imported, msg, imported), imported))
             }
             when (store) {
-                Store.COLES -> ColesSync(session).sync(known, progress = progress, onReceipt = onReceipt)
+                Store.COLES -> ColesSync(session).sync(
+                    known,
+                    progress = progress,
+                    onReceipt = onReceipt,
+                    onStore = { id, name -> repo.rememberStore(id, name) },
+                    needStore = needStore,
+                )
                 Store.WOOLWORTHS -> WoolworthsSync(session).sync(known, progress = progress, onReceipt = onReceipt)
             }
             final = SyncStatus(store, false, if (imported > 0) str(R.string.sync_done_imported, imported) else str(R.string.sync_done_none), imported)

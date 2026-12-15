@@ -32,6 +32,8 @@ data class Purchase(
     val createdAt: Long,
     /** Receipt id from an online sync (e.g. "WW:<receiptKey>"), used to skip receipts already imported. */
     val externalId: String? = null,
+    /** Branch name from the receipt, such as "Darwin" or "Casuarina". */
+    val storeName: String? = null,
 )
 
 @Entity(
@@ -140,6 +142,7 @@ data class OrderSummary(
     val imagePaths: String,
     val itemCount: Int,
     val totalCents: Long,
+    val storeName: String?,
 )
 
 data class OrderLine(

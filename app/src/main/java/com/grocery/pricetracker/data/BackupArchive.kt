@@ -1,5 +1,6 @@
 package com.grocery.pricetracker.data
 
+import com.grocery.pricetracker.DatePrefs
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.str
 import android.content.Context
@@ -62,7 +63,9 @@ object BackupArchive {
         if (!(magic[0] == 'P'.code.toByte() && magic[1] == 'K'.code.toByte())) {
             // Old plain-JSON backup: no pictures.
             val data = Backup.parse(stream.readBytes().decodeToString())
-            return repo.importData(data.copy(products = data.products.map { it.copy(imagePath = null) }))
+            val count = repo.importData(data.copy(products = data.products.map { it.copy(imagePath = null) }))
+            DatePrefs.apply(context, data.dateOrder, data.dateSeparator)
+            return count
         }
 
         val root = context.filesDir
@@ -94,6 +97,7 @@ object BackupArchive {
                 },
             )
             val count = repo.importData(restored)
+            DatePrefs.apply(context, data.dateOrder, data.dateSeparator)
             // Database replaced: swap in the backup's pictures.
             for (dir in MEDIA_DIRS) {
                 val live = File(root, dir)
