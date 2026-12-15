@@ -3,6 +3,7 @@ package com.grocery.pricetracker.ui
 import androidx.compose.ui.res.stringResource
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.str
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,9 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
@@ -45,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grocery.pricetracker.data.ProductSummary
 import com.grocery.pricetracker.domain.Money
+import com.grocery.pricetracker.domain.matchesProductQuery
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.model.UnitType
 
@@ -73,12 +80,12 @@ private enum class ProductSort(private val labelRes: Int) {
 fun ProductsTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
     val summaries by vm.summaries.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
+    var scanning by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(ProductFilter.ALL) }
     var sort by rememberSaveable { mutableStateOf(ProductSort.RECENT) }
     val shown = remember(summaries, query, filter, sort) {
-        val q = query.trim().lowercase()
         summaries
-            .filter { q.isEmpty() || it.name.lowercase().contains(q) || (it.barcodeText ?: "").contains(q) }
+            .filter { matchesProductQuery(it.name, it.barcodeText, query) }
             .filter {
                 when (filter) {
                     ProductFilter.ALL -> true
@@ -100,15 +107,24 @@ fun ProductsTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
             }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
+    if (scanning) BackHandler { scanning = false }
+    Column(Modifier.fillMaxSize().then(keyboardLift())) {
+        if (scanning) {
+            PackScan(
+                onWords = { query = it.joinToString(" ") },
+                onSearch = { scanning = false },
+                onClose = { scanning = false },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else {
             GradientHeader(
                 title = stringResource(R.string.products),
                 subtitle = stringResource(R.string.products_subtitle, summaries.size, summaries.count { it.barcodeCount > 0 }),
+            )
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                SearchBox(query, { query = it }, Modifier.padding(top = 14.dp))
-            }
-        }
         item {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -163,11 +179,34 @@ fun ProductsTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
         items(shown, key = { it.id }) { item ->
             ProductCard(item) { onOpenProduct(item.id) }
         }
+            }
+        }
+        SearchBox(
+            query,
+            { query = it },
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        ) { scanning = !scanning }
     }
 }
 
+/** Keeps the bottom search field above the keyboard. The page already sits above the tab bar. */
 @Composable
-private fun SearchBox(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun keyboardLift(): Modifier {
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime.getBottom(density)
+    val nav = WindowInsets.navigationBars.getBottom(density)
+    val bar = with(density) { 80.dp.roundToPx() }
+    val lift = (ime - nav - bar).coerceAtLeast(0)
+    return Modifier.padding(bottom = with(density) { lift.toDp() })
+}
+
+@Composable
+private fun SearchBox(
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onCamera: () -> Unit,
+) {
     Row(
         modifier
             .fillMaxWidth()
@@ -196,7 +235,14 @@ private fun SearchBox(value: String, onChange: (String) -> Unit, modifier: Modif
                 tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onChange("") },
             )
+            Spacer(Modifier.width(8.dp))
         }
+        Icon(
+            Icons.Default.PhotoCamera,
+            stringResource(R.string.pack_camera),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onCamera),
+        )
     }
 }
 

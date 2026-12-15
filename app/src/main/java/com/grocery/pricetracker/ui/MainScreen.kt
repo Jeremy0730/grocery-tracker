@@ -11,10 +11,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +36,6 @@ private data class Tab(val labelRes: Int, val selected: ImageVector, val unselec
 private val tabs = listOf(
     Tab(R.string.tab_orders, Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
     Tab(R.string.tab_products, Icons.Filled.Inventory2, Icons.Outlined.Inventory2),
-    Tab(R.string.tab_scan, Icons.Filled.QrCodeScanner, Icons.Outlined.QrCodeScanner),
     Tab(R.string.tab_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
@@ -75,7 +72,6 @@ fun MainScreen(
             when (tab) {
                 0 -> OrdersTab(vm, onOpenOrder, onImportStarted)
                 1 -> ProductsTab(vm, onOpenProduct)
-                2 -> ScanScreen(vm, bindProductId = null, onBack = {}, onOpenProduct = onOpenProduct, inTab = true)
                 else -> SettingsTab(vm, onConnect)
             }
         }

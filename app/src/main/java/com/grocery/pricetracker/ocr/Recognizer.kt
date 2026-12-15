@@ -65,6 +65,16 @@ object Recognizer {
         return PageResult(items, result.text)
     }
 
+    /** One camera frame. [onLines] receives each recognized line, then [onDone] runs. */
+    fun recognizeLines(image: InputImage, onLines: (List<String>) -> Unit, onDone: () -> Unit) {
+        textClient.process(image)
+            .addOnSuccessListener { result ->
+                onLines(result.textBlocks.flatMap { block -> block.lines }.map { it.text })
+            }
+            .addOnFailureListener { onLines(emptyList()) }
+            .addOnCompleteListener { onDone() }
+    }
+
     suspend fun readBarcode(context: Context, uri: Uri): String? {
         val image = InputImage.fromFilePath(context, uri)
         val scanner = BarcodeScanning.getClient(barcodeOptions)

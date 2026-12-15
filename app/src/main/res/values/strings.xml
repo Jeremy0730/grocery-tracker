@@ -195,6 +195,12 @@
     <string name="barcode_bound_to">Barcode %1$s is already bound to \"%2$s\".</string>
     <string name="no_barcode_in_image">No barcode found in the picture</string>
     <string name="camera_needed_scan">Camera permission is needed to scan</string>
+    <string name="pack_camera">Read words on the pack</string>
+    <string name="pack_aim">Tap the picture to read</string>
+    <string name="pack_tap">Hold the big words steady, then tap the picture.</string>
+    <string name="pack_none">No usable words. Move closer to the dark title and tap again.</string>
+    <string name="pack_clear">Clear recognition</string>
+    <string name="pack_search">Search</string>
     <string name="grant">Grant permission</string>
     <string name="scan_to_bind">Scan a barcode to bind</string>
     <string name="scan_price">Scan for prices</string>
@@ -306,7 +312,7 @@
     <string name="photo_notif_done">Product photos finished</string>
     <string name="plugins">Plugins</string>
     <string name="photo_plugin_title">Fill in Coles product photos</string>
-    <string name="photo_plugin_desc">%1$d products still have no photo. Looks them up one at a time, slowly. Sign in to Coles above first.</string>
+    <string name="photo_plugin_desc">%1$d products still have no photo. Looks them up one at a time and adds them to the list every 10. Sign in to Coles above first.</string>
     <string name="photo_plugin_none">Every product already has a photo</string>
     <string name="photo_busy">A sync is already running. Stop it first.</string>
     <string name="appearance">Appearance</string>

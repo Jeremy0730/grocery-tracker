@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grocery.pricetracker.data.OrderSummary
 import com.grocery.pricetracker.domain.Money
+import com.grocery.pricetracker.domain.StorePlace
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.sync.SyncService
 import kotlinx.coroutines.launch
@@ -491,7 +492,7 @@ private fun OrderCard(
                 )
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                StoreBadge(order.store)
+                StoreBadge(order.store, label = StorePlace.label(order.store, order.storeName))
                 Spacer(Modifier.height(4.dp))
                 Text(
                     stringResource(R.string.items_on_date, order.itemCount, dayText(order.purchasedAt)),

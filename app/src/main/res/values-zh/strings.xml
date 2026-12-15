@@ -195,6 +195,12 @@
     <string name="barcode_bound_to">条码 %1$s 已绑定到「%2$s」。</string>
     <string name="no_barcode_in_image">图片里没找到条码</string>
     <string name="camera_needed_scan">需要相机权限才能扫码</string>
+    <string name="pack_camera">识别包装上的字</string>
+    <string name="pack_aim">点一下画面识别</string>
+    <string name="pack_tap">对准包装上的大字，点一下画面。</string>
+    <string name="pack_none">没认出可用的词。靠近深色大字再点一次。</string>
+    <string name="pack_clear">清除识别结果</string>
+    <string name="pack_search">搜索</string>
     <string name="grant">授予权限</string>
     <string name="scan_to_bind">扫描条码以绑定</string>
     <string name="scan_price">扫码查价</string>
@@ -306,7 +312,7 @@
     <string name="photo_notif_done">商品图补全结束</string>
     <string name="plugins">插件</string>
     <string name="photo_plugin_title">补全 Coles 商品图</string>
-    <string name="photo_plugin_desc">还有 %1$d 件没有图片。每次只查一个，会慢慢补全。需要先在上面登录过 Coles。</string>
+    <string name="photo_plugin_desc">还有 %1$d 件没有图片。每次只查一个，每凑满 10 张就填进列表。需要先在上面登录过 Coles。</string>
     <string name="photo_plugin_none">商品都已经有图片了</string>
     <string name="photo_busy">正在同步，请先停止</string>
     <string name="appearance">外观</string>

@@ -260,6 +260,14 @@ class Repository(private val db: AppDatabase) {
     suspend fun attachPhotoIfMissing(id: Long, path: String, url: String?) =
         dao.attachPhotoIfMissing(id, path, url)
 
+    /** Writes a group of photos in one transaction, so the product list refreshes once for the group. */
+    suspend fun attachPhotosIfMissing(photos: List<Triple<Long, String, String?>>) {
+        if (photos.isEmpty()) return
+        db.withTransaction {
+            photos.forEach { (id, path, url) -> dao.attachPhotoIfMissing(id, path, url) }
+        }
+    }
+
     suspend fun productsMissingPhotos() = dao.allProducts().filter { it.imagePath.isNullOrBlank() }
 
     suspend fun externalIds(): Set<String> = (dao.externalIds() + dao.ignoredIds()).toSet()

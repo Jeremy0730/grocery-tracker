@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grocery.pricetracker.domain.Money
+import com.grocery.pricetracker.domain.StorePlace
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.model.UnitType
 import kotlinx.coroutines.launch
@@ -97,7 +98,7 @@ fun OrderScreen(vm: AppViewModel, orderId: Long, onBack: () -> Unit, onOpenProdu
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            StoreBadge(p.store)
+                            StoreBadge(p.store, label = StorePlace.label(p.store, p.storeName))
                             Text(
                                 Money.format(total),
                                 fontSize = 34.sp,

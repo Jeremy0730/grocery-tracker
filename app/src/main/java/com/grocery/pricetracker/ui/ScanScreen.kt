@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grocery.pricetracker.data.BarcodeLink
 import com.grocery.pricetracker.data.BarcodeLookup
 import com.grocery.pricetracker.domain.Money
+import com.grocery.pricetracker.domain.matchesProductQuery
 import com.grocery.pricetracker.domain.priceStats
 import com.grocery.pricetracker.domain.shelfComparison
 import com.grocery.pricetracker.model.UnitType
@@ -347,9 +348,8 @@ private fun NotFoundPanel(vm: AppViewModel, code: String, onBound: (Long) -> Uni
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
-    val q = query.trim().lowercase()
     val candidates = summaries
-        .filter { q.isEmpty() || it.name.lowercase().contains(q) }
+        .filter { matchesProductQuery(it.name, null, query) }
         .sortedByDescending { it.latestPurchasedAt ?: -1 }
         .take(30)
     LazyColumn(Modifier.heightIn(max = 260.dp)) {

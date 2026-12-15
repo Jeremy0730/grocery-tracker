@@ -7,7 +7,9 @@ import com.grocery.pricetracker.domain.CatalogueHit
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.str
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,6 +19,7 @@ import java.net.URL
 /**
  * Fills missing product photos from the Coles catalogue, one search at a time.
  * Gaps are long on purpose: a burst of searches is what gets the site to show its block page.
+ * Photos are written into the app ten at a time, so the list updates before the run finishes.
  */
 class ColesPhotoSync(private val webSession: WebSession?) {
     private val session: WebSession get() = webSession ?: error("no web session")
@@ -29,30 +32,50 @@ class ColesPhotoSync(private val webSession: WebSession?) {
         val todo = repo.productsMissingPhotos()
         var attached = 0
         var searched = 0
-        for ((index, product) in todo.withIndex()) {
-            progress(attached, index + 1, todo.size)
-            if (ColesMatch.meaningfulTokens(product.name).size < 2) continue
-            if (searched > 0) {
-                politePause(12_000, 8_000)
-                if (searched % 4 == 0) politePause(25_000, 15_000)
+        val ready = ArrayList<Triple<Long, String, String?>>(BATCH)
+        suspend fun publish() {
+            if (ready.isEmpty()) return
+            val batch = ready.toList()
+            withContext(NonCancellable) { repo.attachPhotosIfMissing(batch) }
+            ready.clear()
+            attached += batch.size
+        }
+        try {
+            for ((index, product) in todo.withIndex()) {
+                progress(attached, index + 1, todo.size)
+                if (ColesMatch.meaningfulTokens(product.name).size < 2) continue
+                if (searched > 0) {
+                    politePause(12_000, 8_000)
+                    if (searched % 4 == 0) politePause(25_000, 15_000)
+                }
+                searched++
+                val hits = search(product.name)
+                val match = ColesMatch.best(product.name, hits) ?: continue
+                val url = ColesMatch.imageUrl(match.uri)
+                val file = File(ImageStore.dir(context), "p${product.id}_coles.jpg")
+                if (file.length() < 800) {
+                    val bytes = withContext(Dispatchers.IO) { download(url) }
+                    if (bytes.size < 800) continue
+                    val saved = withContext(Dispatchers.IO) { ImageStore.save(bytes, file) }
+                    if (!saved) continue
+                    politePause(1_500, 1_000)
+                }
+                ready += Triple(product.id, file.absolutePath, url)
+                if (ready.size >= BATCH) {
+                    publish()
+                    progress(attached, index + 1, todo.size)
+                    yield()
+                }
             }
-            searched++
-            val hits = search(product.name)
-            val match = ColesMatch.best(product.name, hits) ?: continue
-            val url = ColesMatch.imageUrl(match.uri)
-            val file = File(ImageStore.dir(context), "p${product.id}_coles.jpg")
-            if (file.length() < 800) {
-                val bytes = withContext(Dispatchers.IO) { download(url) }
-                if (bytes.size < 800) continue
-                val saved = withContext(Dispatchers.IO) { ImageStore.save(bytes, file) }
-                if (!saved) continue
-                politePause(1_500, 1_000)
-            }
-            repo.attachPhotoIfMissing(product.id, file.absolutePath, url)
-            attached++
-            progress(attached, index + 1, todo.size)
+        } finally {
+            publish()
+            if (todo.isNotEmpty()) progress(attached, todo.size, todo.size)
         }
         return attached
+    }
+
+    private companion object {
+        const val BATCH = 10
     }
 
     private suspend fun search(query: String): List<CatalogueHit> {

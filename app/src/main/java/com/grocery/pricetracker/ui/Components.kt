@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -63,12 +64,14 @@ import java.time.ZoneOffset
 import java.util.concurrent.Executors
 
 @Composable
-fun StoreBadge(store: Store, modifier: Modifier = Modifier) {
+fun StoreBadge(store: Store, modifier: Modifier = Modifier, label: String = store.label) {
     Text(
-        text = store.label,
+        text = label,
         color = Color.White,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .background(storeColor(store), RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 1.dp),
