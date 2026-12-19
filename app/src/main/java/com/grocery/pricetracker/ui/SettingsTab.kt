@@ -89,7 +89,9 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
     val summaries by vm.summaries.collectAsStateWithLifecycle()
     val orders by vm.orders.collectAsStateWithLifecycle()
     val sync by SyncService.status.collectAsStateWithLifecycle()
-    val missingPhotos = summaries.count { it.imagePath.isNullOrBlank() }
+    val missingPhotos = summaries.count {
+        it.imagePath.isNullOrBlank() && (it.stores ?: "").contains(Store.COLES.name)
+    }
     val photoTask = sync?.takeIf { it.task == SyncService.TASK_PHOTOS }
 
     var pendingImport by remember { mutableStateOf<Uri?>(null) }

@@ -184,6 +184,16 @@ interface TrackerDao {
     suspend fun updatePurchase(id: Long, store: Store, day: Long)
 
     @Query("SELECT * FROM products") suspend fun allProducts(): List<Product>
+
+    @Query(
+        """
+        SELECT DISTINCT p.* FROM products p
+        INNER JOIN purchase_lines pl ON pl.productId = p.id
+        INNER JOIN purchases pu ON pu.id = pl.purchaseId
+        WHERE pu.store = :store AND (p.imagePath IS NULL OR p.imagePath = '')
+        """,
+    )
+    suspend fun productsMissingPhotos(store: Store): List<Product>
     @Query("SELECT * FROM purchases") suspend fun allPurchases(): List<Purchase>
     @Query("SELECT * FROM purchase_lines") suspend fun allLines(): List<PurchaseLine>
     @Query("SELECT * FROM barcodes") suspend fun allBarcodes(): List<Barcode>

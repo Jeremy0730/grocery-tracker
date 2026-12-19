@@ -120,6 +120,8 @@ class Repository(private val db: AppDatabase) {
     private suspend fun findByName(normalized: String): Product? =
         dao.findByNormalized(normalized) ?: dao.findAlias(normalized)?.let { dao.getProduct(it.productId) }
 
+    suspend fun findProductNamed(name: String): Product? = findByName(normalizeProductName(name))
+
     fun observeAliases(productId: Long): Flow<List<ProductAlias>> = dao.observeAliases(productId)
 
     fun observeAllAliases(): Flow<List<ProductAlias>> = dao.observeAllAliases()
@@ -268,7 +270,7 @@ class Repository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun productsMissingPhotos() = dao.allProducts().filter { it.imagePath.isNullOrBlank() }
+    suspend fun productsMissingPhotos(store: Store) = dao.productsMissingPhotos(store)
 
     suspend fun externalIds(): Set<String> = (dao.externalIds() + dao.ignoredIds()).toSet()
 

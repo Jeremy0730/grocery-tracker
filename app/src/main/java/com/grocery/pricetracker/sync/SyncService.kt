@@ -86,9 +86,14 @@ class SyncService : Service() {
         try {
             val session = openSite(if (taskName == TASK_PHOTOS) Store.COLES else store)
             if (taskName == TASK_PHOTOS) {
-                val attached = ColesPhotoSync(session).fill(this, repo) { count, index, total ->
+                val attached = ColesPhotoSync(session).fill(this, repo) { count, index, total, note ->
                     imported = count
-                    update(SyncStatus(Store.COLES, true, str(R.string.photo_progress, index, total, count), count))
+                    val message = if (note.isBlank()) {
+                        str(R.string.photo_progress, index, total, count)
+                    } else {
+                        str(R.string.photo_progress_note, index, total, count, note)
+                    }
+                    update(SyncStatus(Store.COLES, true, message, count))
                 }
                 final = SyncStatus(Store.COLES, false, str(R.string.photo_done, attached), attached)
             } else {
@@ -99,6 +104,7 @@ class SyncService : Service() {
                     SavedLine(it.name, null, it.quantity, it.unitType, it.unitPriceCents, it.lineTotalCents)
                 }
                 if (repo.importSynced(store, r.externalId, r.date ?: LocalDate.now(), lines, r.storeName)) imported++
+                if (store == Store.COLES) ColesPhotoSync(session).attachFromOrder(this, repo, r)
             }
             val progress: (String) -> Unit = { msg ->
                 update(SyncStatus(store, true, str(R.string.sync_progress_imported, msg, imported), imported))
@@ -153,6 +159,13 @@ class SyncService : Service() {
     private suspend fun openSite(store: Store): WebSession {
         val view = WebView(this)
         webView = view
+        val width = resources.displayMetrics.widthPixels.coerceAtLeast(1080)
+        val height = resources.displayMetrics.heightPixels.coerceAtLeast(2000)
+        view.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
         val session = WebSession(this, view, store.name.lowercase())
         session.install()
         val loaded = CompletableDeferred<Unit>()

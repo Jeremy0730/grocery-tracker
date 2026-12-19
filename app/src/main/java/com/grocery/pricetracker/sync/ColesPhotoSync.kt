@@ -1,23 +1,24 @@
 package com.grocery.pricetracker.sync
 
 import android.content.Context
+import android.util.Log
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.data.Repository
 import com.grocery.pricetracker.domain.CatalogueHit
+import com.grocery.pricetracker.domain.ColesCatalogue
 import com.grocery.pricetracker.domain.ColesMatch
+import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * Fills missing product photos from the Coles catalogue, one search at a time.
+ * Fills missing Coles product photos from the catalogue, one search at a time.
  * Gaps are long on purpose: a burst of searches is what gets the site to show its block page.
  * Photos are written into the app ten at a time, so the list updates before the run finishes.
  */
@@ -27,12 +28,18 @@ class ColesPhotoSync(private val webSession: WebSession?) {
     suspend fun fill(
         context: Context,
         repo: Repository,
-        progress: (attached: Int, index: Int, total: Int) -> Unit,
+        progress: (attached: Int, index: Int, total: Int, note: String) -> Unit,
     ): Int {
-        val todo = repo.productsMissingPhotos()
+        val todo = repo.productsMissingPhotos(Store.COLES)
         var attached = 0
         var searched = 0
+        var looked = 0
+        var note = ""
         val ready = ArrayList<Triple<Long, String, String?>>(BATCH)
+        fun report(next: String? = null) {
+            if (next != null) note = next
+            if (todo.isNotEmpty()) progress(attached, looked.coerceAtLeast(1), todo.size, note)
+        }
         suspend fun publish() {
             if (ready.isEmpty()) return
             val batch = ready.toList()
@@ -42,91 +49,126 @@ class ColesPhotoSync(private val webSession: WebSession?) {
         }
         try {
             for ((index, product) in todo.withIndex()) {
-                progress(attached, index + 1, todo.size)
+                looked = index + 1
+                report()
                 if (ColesMatch.meaningfulTokens(product.name).size < 2) continue
                 if (searched > 0) {
                     politePause(12_000, 8_000)
                     if (searched % 4 == 0) politePause(25_000, 15_000)
                 }
                 searched++
-                val hits = search(product.name)
-                val match = ColesMatch.best(product.name, hits) ?: continue
-                val url = ColesMatch.imageUrl(match.uri)
-                val file = File(ImageStore.dir(context), "p${product.id}_coles.jpg")
-                if (file.length() < 800) {
-                    val bytes = withContext(Dispatchers.IO) { download(url) }
-                    if (bytes.size < 800) continue
-                    val saved = withContext(Dispatchers.IO) { ImageStore.save(bytes, file) }
-                    if (!saved) continue
-                    politePause(1_500, 1_000)
-                }
-                ready += Triple(product.id, file.absolutePath, url)
-                if (ready.size >= BATCH) {
-                    publish()
-                    progress(attached, index + 1, todo.size)
-                    yield()
+                val found = search(product.name)
+                val hits = found.hits
+                val match = ColesMatch.best(product.name, hits)
+                if (match == null) {
+                    val why = when {
+                        hits.isEmpty() && found.emptyHint.isNotBlank() -> found.emptyHint
+                        hits.isEmpty() -> str(R.string.photo_skip_none)
+                        else -> str(R.string.photo_skip_match_count, hits.size)
+                    }
+                    Log.i(TAG, "no match name=${product.name} hits=${hits.size} hint=${found.emptyHint}")
+                    report(why)
+                } else {
+                    val url = ColesMatch.imageUrl(match.uri)
+                    val file = File(ImageStore.dir(context), "p${product.id}_coles.jpg")
+                    if (file.length() < 800) {
+                        val fetched = withContext(Dispatchers.IO) { ColesImages.download(url) }
+                        val saved = fetched.bytes.size >= 800 && withContext(Dispatchers.IO) { ImageStore.save(fetched.bytes, file) }
+                        if (!saved) {
+                            val why = if (fetched.bytes.size < 800) {
+                                val detail = when {
+                                    fetched.error.isNotBlank() -> fetched.error
+                                    fetched.code == 0 -> str(R.string.photo_skip_no_response)
+                                    else -> "HTTP ${fetched.code}"
+                                }
+                                str(R.string.photo_skip_download_detail, detail)
+                            } else {
+                                val kind = fetched.type.substringBefore(';').ifBlank { str(R.string.photo_skip_unknown_type) }
+                                str(R.string.photo_skip_decode_detail, kind, fetched.bytes.size / 1024)
+                            }
+                            Log.i(TAG, "save failed name=${product.name} url=$url code=${fetched.code} type=${fetched.type} bytes=${fetched.bytes.size} err=${fetched.error}")
+                            report(why)
+                            continue
+                        }
+                        Log.i(TAG, "saved name=${product.name} bytes=${fetched.bytes.size} type=${fetched.type}")
+                        politePause(1_500, 1_000)
+                    }
+                    ready += Triple(product.id, file.absolutePath, url)
+                    if (ready.size >= BATCH) {
+                        publish()
+                        report()
+                        yield()
+                    }
                 }
             }
         } finally {
             publish()
-            if (todo.isNotEmpty()) progress(attached, todo.size, todo.size)
+            report()
         }
         return attached
     }
 
-    private companion object {
-        const val BATCH = 10
+    /**
+     * Saves pictures that the Coles order itself already named, so a later catalogue search
+     * is only needed for products that still have none.
+     */
+    suspend fun attachFromOrder(context: Context, repo: Repository, receipt: SyncedReceipt) {
+        receipt.items.forEachIndexed { index, item ->
+            val url = receipt.imageUrls.getOrNull(index)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val product = repo.findProductNamed(item.name) ?: return@forEachIndexed
+            if (!product.imagePath.isNullOrBlank()) return@forEachIndexed
+            val saved = ColesImages.attachIfMissing(context, repo, product.id, url)
+            if (saved) politePause(400, 300)
+        }
     }
 
-    private suspend fun search(query: String): List<CatalogueHit> {
+    /**
+     * Reads catalogue rows from the search page data. The HTML often already contains
+     * `__NEXT_DATA__`; if a fetch only returns a shell, the live page is opened and read.
+     */
+    private suspend fun search(query: String): SearchResult {
         val quoted = JSONObject.quote(query)
-        val json = call(
+        val fetched = call(
             """
             if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
             const r = await fetch('/search/products?q=' + encodeURIComponent($quoted), {credentials: 'include', headers: {'Accept': 'text/html'}});
             const html = await r.text();
-            if (r.status === 429 || /Pardon Our Interruption/i.test(html) || html.indexOf('__NEXT_DATA__') < 0) throw new Error('BLOCKED');
+            if (r.status === 429 || /Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
             const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-            if (!m) throw new Error('BLOCKED');
-            const data = JSON.parse(m[1]);
-            const found = Object.create(null);
-            const order = [];
-            const walk = (node) => {
-              if (!node || typeof node !== 'object') return;
-              if (Array.isArray(node)) { node.forEach(walk); return; }
-              const uris = node.imageUris;
-              if (typeof node.id === 'number' && typeof node.name === 'string' && Array.isArray(uris) && uris[0] && uris[0].uri && found[node.id] == null) {
-                order.push(node.id);
-                const unit = (node.pricing && node.pricing.unit) || {};
-                found[node.id] = {
-                  id: node.id,
-                  name: node.name || '',
-                  brand: node.brand || '',
-                  size: node.size || '',
-                  description: String(node.description || '').slice(0, 160),
-                  uri: uris[0].uri,
-                  weighted: !!unit.isWeighted
-                };
-              }
-              Object.keys(node).forEach((k) => walk(node[k]));
-            };
-            walk(data);
-            return JSON.stringify(order.slice(0, 12).map((id) => found[id]));
+            return m ? m[1] : '';
             """.trimIndent(),
         )
-        val array = JSONArray(json.ifBlank { "[]" })
-        return List(array.length()) { i ->
-            val row = array.getJSONObject(i)
-            CatalogueHit(
-                id = row.getInt("id"),
-                name = row.optString("name"),
-                brand = row.optString("brand"),
-                size = row.optString("size"),
-                description = row.optString("description"),
-                uri = row.optString("uri"),
-                weighted = row.optBoolean("weighted"),
+        val fromFetch = ColesCatalogue.hitsFromNextData(fetched)
+        if (fromFetch.isNotEmpty()) return SearchResult(fromFetch, "")
+
+        val where = call(
+            """
+            if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
+            const q = $quoted;
+            const encoded = encodeURIComponent(q);
+            const params = new URLSearchParams(location.search);
+            if (location.pathname.indexOf('/search') < 0 || params.get('q') !== q) {
+              setTimeout(() => { location.href = '/search/products?q=' + encoded; }, 30);
+              return 'NAV';
+            }
+            return 'HERE';
+            """.trimIndent(),
+        )
+        if (where == "NAV") delay(2_500)
+        repeat(8) {
+            val json = call(
+                """
+                const html = document.documentElement ? document.documentElement.innerHTML : '';
+                if (/Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
+                const next = document.getElementById('__NEXT_DATA__');
+                return next && next.textContent ? next.textContent : '';
+                """.trimIndent(),
             )
-        }.filter { it.uri.isNotBlank() }
+            val hits = ColesCatalogue.hitsFromNextData(json)
+            if (hits.isNotEmpty()) return SearchResult(hits, "")
+            delay(1_500)
+        }
+        return SearchResult(emptyList(), str(R.string.photo_skip_page_empty))
     }
 
     private suspend fun call(body: String): String {
@@ -142,21 +184,10 @@ class ColesPhotoSync(private val webSession: WebSession?) {
         }
     }
 
-    private fun download(url: String): ByteArray {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 20_000
-            setRequestProperty("Accept", "image/avif,image/webp,image/*,*/*")
-            setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-            )
-        }
-        return try {
-            conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
-        }
+    private data class SearchResult(val hits: List<CatalogueHit>, val emptyHint: String)
+
+    private companion object {
+        const val BATCH = 10
+        const val TAG = "ColesPhoto"
     }
 }

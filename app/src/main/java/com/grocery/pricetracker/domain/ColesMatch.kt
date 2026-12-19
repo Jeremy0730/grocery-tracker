@@ -33,6 +33,7 @@ object ColesMatch {
     private val nonWord = Regex("""[^a-z0-9.+]+""")
     private val spaces = Regex("""\s+""")
     private val litreJoin = Regex("""(\d)\s*l\b""")
+    private val nextImage = Regex("""[?&]url=([^&]+)""")
 
     private const val CDN = "https://cdn.productimages.coles.com.au/productimages/"
 
@@ -46,8 +47,16 @@ object ColesMatch {
         }.maxByOrNull { it.first }?.second
     }
 
-    fun imageUrl(uri: String): String =
-        if (uri.startsWith("http")) uri else CDN + uri.trimStart('/')
+    fun imageUrl(uri: String): String {
+        val raw = uri.trim()
+        val nested = nextImage.find(raw)?.groupValues?.get(1)
+        val resolved = if (nested != null) java.net.URLDecoder.decode(nested, Charsets.UTF_8.name()) else raw
+        return when {
+            resolved.startsWith("http") -> resolved
+            resolved.startsWith("//") -> "https:$resolved"
+            else -> CDN + resolved.trimStart('/')
+        }
+    }
 
     private fun squash(text: String): String {
         var t = text.lowercase().replace("'", "").replace("’", "").replace("&", " and ")

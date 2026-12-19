@@ -4,6 +4,7 @@ import com.grocery.pricetracker.R
 import com.grocery.pricetracker.str
 import com.grocery.pricetracker.domain.ParsedItem
 import android.util.Base64
+import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.normalizeProductName
 import com.grocery.pricetracker.domain.normalizeSpace
 import com.grocery.pricetracker.model.UnitType
@@ -191,7 +192,7 @@ class ColesSync(private val webSession: WebSession?) {
             val unitPrice = cents(oi.optDouble("unitPrice", Double.NaN))
             val weight = oi.optDouble("weight", Double.NaN)
             val uri = item.optJSONArray("imageUris")?.optJSONObject(0)?.optString("uri")?.ifBlank { null }
-            val imageUrl = uri?.let { if (it.startsWith("http")) it else assets.trimEnd('/') + "/" + it.trimStart('/') }
+            val imageUrl = uri?.let { ColesMatch.imageUrl(if (it.startsWith("http") || it.startsWith("//") || it.startsWith("/")) it else assets.trimEnd('/') + "/" + it.trimStart('/')) }
             val parsed = if (!weight.isNaN() && weight > 0) {
                 ParsedItem(name, weight, plainNumber(weight), UnitType.KG, unitPrice ?: (total / weight).roundToLong(), total)
             } else {
