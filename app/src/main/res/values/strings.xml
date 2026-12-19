@@ -195,10 +195,11 @@
     <string name="barcode_bound_to">Barcode %1$s is already bound to \"%2$s\".</string>
     <string name="no_barcode_in_image">No barcode found in the picture</string>
     <string name="camera_needed_scan">Camera permission is needed to scan</string>
-    <string name="pack_camera">Read words on the pack</string>
+    <string name="pack_camera">Scan a pack</string>
     <string name="pack_aim">Tap the picture to read</string>
-    <string name="pack_tap">Hold the big words steady, then tap the picture.</string>
+    <string name="pack_tap">Point at a barcode to look up the price. Tap the picture to read the words.</string>
     <string name="pack_none">No usable words. Move closer to the dark title and tap again.</string>
+    <string name="filter_more">More</string>
     <string name="pack_clear">Clear recognition</string>
     <string name="pack_search">Search</string>
     <string name="grant">Grant permission</string>

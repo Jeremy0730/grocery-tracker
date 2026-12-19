@@ -1,11 +1,7 @@
 package com.grocery.pricetracker.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.SubcomposeAsyncImage
-import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -134,25 +130,10 @@ fun NameAvatar(name: String, size: Dp = 42.dp) {
     }
 }
 
-/** Product photo saved in the app, or the letter avatar when there is none. */
+/** Letter avatar for a product. Saved photos stay in the database and are not shown. */
 @Composable
-fun ProductImage(path: String?, name: String, size: Dp = 42.dp) {
-    if (path.isNullOrBlank() || path.startsWith("http")) {
-        NameAvatar(name, size)
-        return
-    }
-    SubcomposeAsyncImage(
-        model = File(path),
-        contentDescription = name,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.22f))
-            .background(Color.White)
-            .border(1.dp, Color(0x14000000), RoundedCornerShape(size * 0.22f)),
-        loading = { NameAvatar(name, size) },
-        error = { NameAvatar(name, size) },
-    )
+fun ProductImage(@Suppress("UNUSED_PARAMETER") path: String?, name: String, size: Dp = 42.dp) {
+    NameAvatar(name, size)
 }
 
 @Composable

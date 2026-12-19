@@ -104,7 +104,6 @@ class SyncService : Service() {
                     SavedLine(it.name, null, it.quantity, it.unitType, it.unitPriceCents, it.lineTotalCents)
                 }
                 if (repo.importSynced(store, r.externalId, r.date ?: LocalDate.now(), lines, r.storeName)) imported++
-                if (store == Store.COLES) ColesPhotoSync(session).attachFromOrder(this, repo, r)
             }
             val progress: (String) -> Unit = { msg ->
                 update(SyncStatus(store, true, str(R.string.sync_progress_imported, msg, imported), imported))

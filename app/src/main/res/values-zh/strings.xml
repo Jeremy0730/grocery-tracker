@@ -195,10 +195,11 @@
     <string name="barcode_bound_to">条码 %1$s 已绑定到「%2$s」。</string>
     <string name="no_barcode_in_image">图片里没找到条码</string>
     <string name="camera_needed_scan">需要相机权限才能扫码</string>
-    <string name="pack_camera">识别包装上的字</string>
+    <string name="pack_camera">扫包装</string>
     <string name="pack_aim">点一下画面识别</string>
-    <string name="pack_tap">对准包装上的大字，点一下画面。</string>
+    <string name="pack_tap">对准条码会自动查价。识字请点一下画面。</string>
     <string name="pack_none">没认出可用的词。靠近深色大字再点一次。</string>
+    <string name="filter_more">更多</string>
     <string name="pack_clear">清除识别结果</string>
     <string name="pack_search">搜索</string>
     <string name="grant">授予权限</string>

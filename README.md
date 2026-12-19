@@ -14,24 +14,22 @@
 
 - **No typing.** Import your shopping history automatically, or share a screenshot of an order and the app reads it for you.
 - **Price history for everything you buy.** Each product shows its latest, lowest, highest and average price, with a chart of how it changed.
-- **Scan in store.** Bind a product's barcode once. Next time, scan it on the shelf to see what you paid before. Type in the shelf price to see straight away whether it is cheaper or dearer than last time and than your all-time low.
+- **Scan in store.** Open the camera on the Products tab. A bound barcode opens the price straight away. You can also tap the picture to read the words on a pack and search your own list. Type in the shelf price to see whether it is cheaper or dearer than last time and than your all-time low.
 - **Per item or per kg.** Fruit, veg and meat sold by weight are tracked per kilogram, so the prices compare fairly.
 - **Your data stays on your phone.** No account, no server, no ads.
 
 ## Features
 
 ### Import your purchases
-- **Coles**: sign in to coles.com.au inside the app and tap *Sync in background*. Your in-store purchases are imported slowly in the background, and orders you already have are skipped. Your Flybuys card must be linked to your Coles account. Product photos from those orders are saved with the items.
+- **Coles**: sign in to coles.com.au inside the app and tap *Sync in background*. Your in-store purchases are imported slowly in the background, and orders you already have are skipped. Your Flybuys card must be linked to your Coles account.
 - **Woolworths**: not available yet, coming later.
 - **Screenshots**: share one or more order screenshots to the app, or pick them from the gallery. Text recognition runs on your phone. You then check the items before they are saved.
 - You type your password only on the store's official web page. The app never reads or stores it.
 - A Coles product and a Woolworths product stay as two records, even when they are the same item.
 
 ### Products
-- Search by name or barcode, filter by store or barcode, and sort by recent, name or times bought.
-- Photograph the words on a pack to fill the search box, then look the product up in your own list.
-- Add a photo to a product from the gallery, the camera or the clipboard.
-- After you have signed in to Coles, Settings can fill in missing Coles product photos from the catalogue, one search at a time.
+- Search by name or barcode, filter by store, and sort by recent, name or times bought. Barcode and per-kg filters are under More.
+- Open the camera to scan a barcode, or tap the picture to read the words on a pack and fill the search box.
 - Stores sometimes rename products. Merge the two names into one product and keep the old name as an alias, so future orders with either name are counted together.
 - Fix a quantity, price or date in any purchase.
 

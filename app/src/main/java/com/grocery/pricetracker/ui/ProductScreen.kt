@@ -116,19 +116,16 @@ fun ProductScreen(vm: AppViewModel, productId: Long, onBack: () -> Unit, onScanB
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                     Column(Modifier.padding(16.dp).fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            EditableProductImage(repo, p.id, p.imagePath, p.name, 88.dp)
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                p.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f).clickable {
-                                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText(context.getString(R.string.product_name), p.name))
-                                    Toast.makeText(context, context.getString(R.string.copied_name), Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                        }
+                        Text(
+                            p.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText(context.getString(R.string.product_name), p.name))
+                                Toast.makeText(context, context.getString(R.string.copied_name), Toast.LENGTH_SHORT).show()
+                            },
+                        )
                         if (aliases.isNotEmpty()) {
                             Text(
                                 stringResource(R.string.aliases_hint),
@@ -159,20 +156,21 @@ fun ProductScreen(vm: AppViewModel, productId: Long, onBack: () -> Unit, onScanB
                         if (latest == null) {
                             Text(stringResource(R.string.no_purchases), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                            Column(Modifier.padding(top = 12.dp)) {
+                                Text(
+                                    stringResource(R.string.latest),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Text(
                                     unitPriceText(latest.unitPriceCents, latest.unitType),
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    style = MaterialTheme.typography.displaySmall,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text(stringResource(R.string.latest), style = MaterialTheme.typography.labelSmall)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        StoreBadge(latest.store)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(dayText(latest.purchasedAt), style = MaterialTheme.typography.labelMedium)
-                                    }
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                                    StoreBadge(latest.store)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(dayText(latest.purchasedAt), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {

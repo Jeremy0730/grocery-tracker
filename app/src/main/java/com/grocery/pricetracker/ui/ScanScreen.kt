@@ -75,7 +75,7 @@ import com.grocery.pricetracker.model.UnitType
 import com.grocery.pricetracker.ocr.Recognizer
 import kotlinx.coroutines.launch
 
-private sealed interface ScanResult {
+internal sealed interface ScanResult {
     data class Found(val lookup: BarcodeLookup) : ScanResult
     data class NotFound(val code: String) : ScanResult
 }
@@ -192,32 +192,14 @@ fun ScanScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 48.dp),
             )
         } else {
-            Surface(
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 560.dp),
-            ) {
-                Column(
-                    Modifier.navigationBarsPadding().padding(16.dp).verticalScroll(rememberScrollState()),
-                ) {
-                    when (r) {
-                        is ScanResult.Found -> FoundPanel(
-                            vm = vm,
-                            lookup = r.lookup,
-                            onDetail = { onOpenProduct(r.lookup.product.id) },
-                        )
-                        is ScanResult.NotFound -> NotFoundPanel(vm, r.code) { productId ->
-                            scope.launch {
-                                val found = vm.repo.lookupBarcode(r.code)
-                                result = if (found != null) ScanResult.Found(found) else r
-                                if (found == null && productId > 0) onOpenProduct(productId)
-                            }
-                        }
-                    }
-                    OutlinedButton(onClick = { result = null }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Text(stringResource(R.string.continue_scan))
-                    }
-                }
-            }
+            ScanResultSheet(
+                vm = vm,
+                result = r,
+                onContinue = { result = null },
+                onOpenProduct = onOpenProduct,
+                onResult = { result = it },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 
@@ -256,6 +238,44 @@ fun ScanScreen(
 }
 
 @Composable
+internal fun ScanResultSheet(
+    vm: AppViewModel,
+    result: ScanResult,
+    onContinue: () -> Unit,
+    onOpenProduct: (Long) -> Unit,
+    onResult: (ScanResult) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    Surface(
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = modifier.fillMaxWidth().heightIn(max = 560.dp),
+    ) {
+        Column(
+            Modifier.navigationBarsPadding().padding(16.dp).verticalScroll(rememberScrollState()),
+        ) {
+            when (result) {
+                is ScanResult.Found -> FoundPanel(
+                    vm = vm,
+                    lookup = result.lookup,
+                    onDetail = { onOpenProduct(result.lookup.product.id) },
+                )
+                is ScanResult.NotFound -> NotFoundPanel(vm, result.code) { productId ->
+                    scope.launch {
+                        val found = vm.repo.lookupBarcode(result.code)
+                        onResult(if (found != null) ScanResult.Found(found) else result)
+                        if (found == null && productId > 0) onOpenProduct(productId)
+                    }
+                }
+            }
+            OutlinedButton(onClick = onContinue, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(stringResource(R.string.continue_scan))
+            }
+        }
+    }
+}
+
+@Composable
 private fun FoundPanel(vm: AppViewModel, lookup: BarcodeLookup, onDetail: () -> Unit) {
     val scope = rememberCoroutineScope()
     val stats = priceStats(lookup.history)
@@ -263,16 +283,11 @@ private fun FoundPanel(vm: AppViewModel, lookup: BarcodeLookup, onDetail: () -> 
     var comparison by remember { mutableStateOf<String?>(null) }
     val unit = stats.latest?.unitType ?: lookup.product.unitType
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ProductImage(lookup.product.imagePath, lookup.product.name, 72.dp)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            lookup.product.name,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    Text(
+        lookup.product.name,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+    )
     Text(
         stringResource(R.string.barcode_n, lookup.code),
         style = MaterialTheme.typography.labelMedium,

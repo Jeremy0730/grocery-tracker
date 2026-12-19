@@ -21,10 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import android.Manifest
-import android.os.Build
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Sync
@@ -60,7 +57,6 @@ import com.grocery.pricetracker.DateOrder
 import com.grocery.pricetracker.DatePrefs
 import com.grocery.pricetracker.DateSeparator
 import com.grocery.pricetracker.model.Store
-import com.grocery.pricetracker.sync.SyncService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,11 +84,6 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
     val scope = rememberCoroutineScope()
     val summaries by vm.summaries.collectAsStateWithLifecycle()
     val orders by vm.orders.collectAsStateWithLifecycle()
-    val sync by SyncService.status.collectAsStateWithLifecycle()
-    val missingPhotos = summaries.count {
-        it.imagePath.isNullOrBlank() && (it.stores ?: "").contains(Store.COLES.name)
-    }
-    val photoTask = sync?.takeIf { it.task == SyncService.TASK_PHOTOS }
 
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
@@ -118,24 +109,6 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         pendingImport = uri
     }
-    val photoPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        SyncService.startPhotos(context)
-    }
-    fun startPhotos() {
-        if (sync?.running == true) {
-            if (photoTask?.running == true) SyncService.stop(context) else {
-                Toast.makeText(context, context.getString(R.string.photo_busy), Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        if (missingPhotos == 0) {
-            Toast.makeText(context, context.getString(R.string.photo_plugin_none), Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (Build.VERSION.SDK_INT >= 33) photoPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else SyncService.startPhotos(context)
-    }
-
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         GradientHeader(title = stringResource(R.string.settings), subtitle = stringResource(R.string.settings_subtitle))
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -171,18 +144,6 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
                         importer.launch(arrayOf("application/zip", "application/json", "text/plain", "application/octet-stream"))
                     }
                 }
-            }
-
-            SectionCard(title = stringResource(R.string.plugins)) {
-                SettingRow(
-                    Icons.Default.Image,
-                    stringResource(R.string.photo_plugin_title),
-                    when {
-                        photoTask != null -> photoTask.message
-                        missingPhotos == 0 -> stringResource(R.string.photo_plugin_none)
-                        else -> stringResource(R.string.photo_plugin_desc, missingPhotos)
-                    },
-                ) { startPhotos() }
             }
 
             SectionCard(title = stringResource(R.string.appearance)) {
