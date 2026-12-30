@@ -8,6 +8,7 @@ import com.grocery.pricetracker.data.Repository
 import com.grocery.pricetracker.data.WatchItem
 import com.grocery.pricetracker.domain.CatalogueHit
 import com.grocery.pricetracker.domain.CataloguePricing
+import com.grocery.pricetracker.domain.ColesStores
 import com.grocery.pricetracker.domain.ColesCatalogue
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.RadarRetryPolicy
@@ -71,21 +72,34 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
         var searched = 0
         var processed = 0
 
-        val configuredStore = appContext?.let { ColesStorePrefs.load(it).configuredStoreId }
-        if (configuredStore != null) {
-            ColesStorePrefs.applyStoreCookie(configuredStore)
+        val configuredStores = appContext?.let { ColesStorePrefs.load(it).configuredStoreIds }.orEmpty()
+        val originalCookieStore = ColesStorePrefs.detectFromWebViewCookies()
+        val receiptStoreNames = repo.receiptStoreNames(Store.COLES)
+        val frequentFromReceipts = ColesStores.detectFrequentStores(receiptStoreNames, maxStores = 4).map { it.id }
+        val targetStores = if (configuredStores.isNotEmpty()) {
+            configuredStores
+        } else {
+            (frequentFromReceipts + listOfNotNull(originalCookieStore)).distinct()
         }
-        val cookieStore = ColesStorePrefs.detectFromWebViewCookies()
-        val preferredStore = configuredStore ?: cookieStore
-        var observedLocalStore: String? = null
+        val primaryStore = targetStores.firstOrNull()
+        val preferredStore = primaryStore ?: originalCookieStore
+        val scannedStores = LinkedHashSet<String>()
         var anyDefaultFallback = false
+        val startMs = System.currentTimeMillis()
 
         if (toFetch.isNotEmpty()) {
             cachedBuildId = runCatching { readBuildId() }.getOrNull()
-            Log.i(TAG, "starting Coles capture count=${toFetch.size} buildId=$cachedBuildId configuredStore=$configuredStore cookieStore=$cookieStore")
+            Log.i(
+                TAG,
+                "starting Coles capture count=${toFetch.size} buildId=$cachedBuildId " +
+                    "configured=$configuredStores receipts=$frequentFromReceipts " +
+                    "cookieStore=$originalCookieStore targetStores=$targetStores",
+            )
         }
 
+        try {
         for ((index, watch) in toFetch.withIndex()) {
+            if (primaryStore != null) ColesStorePrefs.applyStoreCookie(primaryStore)
             progress(alreadySynced + index + 1, coles.size, "")
             val product = repo.getProduct(watch.productId)
             if (product == null) {
@@ -94,8 +108,8 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
                 continue
             }
             if (searched > 0) {
-                politePause(4_500, 3_000)
-                if (searched % 5 == 0) politePause(14_000, 8_000)
+                politePause(1_600, 900)
+                if (searched % 5 == 0) politePause(4_000, 2_000)
             }
             searched++
 
@@ -171,7 +185,12 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
                         found.hits.isEmpty() -> str(R.string.radar_skip_none)
                         else -> str(R.string.radar_skip_price)
                     }
-                    Log.i(TAG, "no price name=${product.name} hits=${found.hits.size} retryable=${found.retryableEmpty}")
+                    val usedReceipt = repo.snapshotFromReceipt(watch)
+                    Log.i(TAG, "no price name=${product.name} hits=${found.hits.size} retryable=${found.retryableEmpty} receiptFallback=$usedReceipt")
+                    if (usedReceipt) {
+                        captured++
+                        skipped--
+                    }
                     progress(alreadySynced + index + 1, coles.size, why)
                 }
                 processed++
@@ -201,8 +220,8 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
                 repo.setWatchCatalogue(watch.id, finalHit.id.toString(), null)
             }
             val storeCode = if (usedLocal) {
-                val code = activeStore?.takeIf { it != ColesStorePrefs.DEFAULT_COLES_STORE } ?: preferredStore ?: "local"
-                observedLocalStore = code
+                val code = primaryStore ?: activeStore?.takeIf { it != ColesStorePrefs.DEFAULT_COLES_STORE } ?: preferredStore ?: "local"
+                if (ColesStores.normalizeId(code) != null) scannedStores.add(code)
                 code
             } else {
                 anyDefaultFallback = true
@@ -220,18 +239,53 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
                 source = Repository.SOURCE_COLES,
                 storeCode = storeCode,
             )
+
+            // Scan remaining frequent stores for the same catalogueId
+            if (targetStores.size > 1) {
+                for (extraStore in targetStores.drop(1)) {
+                    politePause(1_100, 700)
+                    ColesStorePrefs.applyStoreCookie(extraStore)
+                    val extraRes = runCatching { searchById(finalHit.id.toString()) }.getOrNull()
+                    val extraHit = extraRes?.hits?.firstOrNull { it.id == finalHit.id }
+                    if (extraHit != null && extraRes.usedSameOrigin) {
+                        val extraTracked = CataloguePricing.resolve(extraHit, product.unitType)
+                        if (extraTracked != null) {
+                            scannedStores.add(extraStore)
+                            repo.recordSnapshot(
+                                watchId = watch.id,
+                                productId = watch.productId,
+                                store = Store.COLES,
+                                priceCents = extraTracked.priceCents,
+                                wasPriceCents = extraTracked.wasPriceCents,
+                                unitPriceCents = extraTracked.priceCents,
+                                unitBasis = extraTracked.basis.name,
+                                promoLabel = extraHit.promoLabel,
+                                source = Repository.SOURCE_COLES,
+                                storeCode = extraStore,
+                            )
+                        }
+                    }
+                }
+            }
+
             captured++
             processed++
             isDeal(watch)?.let { reason ->
                 deals += DealHit(watch.id, watch.productId, product.name, reason)
             }
         }
+        } finally {
+            originalCookieStore?.let { ColesStorePrefs.applyStoreCookie(it) }
+        }
+
+        val elapsedSec = (System.currentTimeMillis() - startMs) / 1000L
+        Log.i(TAG, "finished Coles capture captured=$captured skipped=$skipped stores=$scannedStores elapsed=${elapsedSec}s")
 
         if (captured > 0 && appContext != null) {
             ColesStorePrefs.recordLastCapture(
                 context = appContext,
-                storeId = observedLocalStore ?: preferredStore,
-                usedDefaultFallback = observedLocalStore == null && anyDefaultFallback,
+                storeIds = scannedStores.toList().ifEmpty { targetStores },
+                usedDefaultFallback = scannedStores.isEmpty() && anyDefaultFallback,
             )
         }
         val pendingCount = ((toFetch.size - processed) + retryableFailures).coerceAtLeast(0)
@@ -380,7 +434,7 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
             product.buildId?.let { cachedBuildId = it }
             if (product.hits.isNotEmpty()) {
                 val h = product.hits.first()
-                Log.i(TAG, "product/$catalogueId cred=$cred storeId=${product.storeId} now=${h.priceCents} unit=${h.unitPriceCents}/${h.unitMeasure}")
+                val activeCookie = ColesStorePrefs.detectFromWebViewCookies(); Log.i(TAG, "product/$catalogueId cred=$cred cookie=$activeCookie now=${h.priceCents} unit=${h.unitPriceCents}/${h.unitMeasure}")
                 return SearchResult(product.hits, "", false, storeId = product.storeId, usedSameOrigin = (cred == "same-origin"))
             }
         }

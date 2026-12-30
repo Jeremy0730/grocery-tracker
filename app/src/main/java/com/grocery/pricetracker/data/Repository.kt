@@ -552,8 +552,9 @@ class Repository(private val db: AppDatabase) {
             val day = java.time.Instant.ofEpochMilli(capturedAt).atZone(zone).toLocalDate()
             com.grocery.pricetracker.domain.HalfPriceCycle.wednesdayWeekStartEpochDay(day)
         }
+        val code = storeCode?.trim().orEmpty()
         return db.withTransaction {
-            val existing = dao.snapshotForWeek(watchId, store, week)
+            val existing = dao.snapshotForWeek(watchId, store, week, code)
             if (existing != null) {
                 dao.updateSnapshot(
                     existing.copy(
@@ -564,7 +565,7 @@ class Repository(private val db: AppDatabase) {
                         unitBasis = unitBasis,
                         promoLabel = promoLabel,
                         source = source,
-                        storeCode = storeCode ?: existing.storeCode,
+                        storeCode = code,
                     ),
                 )
                 false
@@ -582,7 +583,7 @@ class Repository(private val db: AppDatabase) {
                         unitBasis = unitBasis,
                         promoLabel = promoLabel,
                         source = source,
-                        storeCode = storeCode,
+                        storeCode = code,
                     ),
                 )
                 true
@@ -594,6 +595,37 @@ class Repository(private val db: AppDatabase) {
      * Turns the latest shelf check into a weekly snapshot when online fetch is skipped or blocked.
      * Returns true when a snapshot was written or updated.
      */
+
+    suspend fun receiptStoreNames(store: Store): List<String> = dao.receiptStoreNames(store)
+
+    /**
+     * Falls back to the latest receipt unit price when an item's pack size is not listed online.
+     */
+    suspend fun snapshotFromReceipt(watch: WatchItem): Boolean {
+        val latest = dao.latestReceiptPrice(watch.productId, watch.store) ?: return false
+        val product = dao.getProduct(watch.productId) ?: return false
+        val basis = if (product.unitType == UnitType.KG || latest.unitType == UnitType.KG) {
+            com.grocery.pricetracker.domain.UnitBasis.PER_KG
+        } else {
+            com.grocery.pricetracker.domain.UnitBasis.EACH
+        }
+        val code = com.grocery.pricetracker.domain.ColesStores.resolve(latest.storeName)?.id
+            ?: com.grocery.pricetracker.radar.ColesStorePrefs.STORE_CODE_RECEIPT
+        recordSnapshot(
+            watchId = watch.id,
+            productId = watch.productId,
+            store = watch.store,
+            priceCents = latest.unitPriceCents,
+            wasPriceCents = null,
+            unitPriceCents = latest.unitPriceCents,
+            unitBasis = basis.name,
+            promoLabel = null,
+            source = SOURCE_RECEIPT,
+            storeCode = code,
+        )
+        return true
+    }
+
     suspend fun snapshotFromShelf(watch: WatchItem): Boolean {
         val shelf = dao.latestShelf(watch.productId) ?: return false
         if (shelf.store != null && shelf.store != watch.store) return false
@@ -668,6 +700,7 @@ class Repository(private val db: AppDatabase) {
         const val SOURCE_COLES = "coles_catalogue"
         const val SOURCE_WOOLWORTHS = "woolworths_catalogue"
         const val SOURCE_SHELF = "shelf_check"
+        const val SOURCE_RECEIPT = "receipt_fallback"
         const val SOURCE_MANUAL = "manual"
     }
 }

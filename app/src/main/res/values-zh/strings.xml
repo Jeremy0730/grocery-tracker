@@ -429,7 +429,10 @@
     <string name="coles_store_set">门店 #%1$s</string>
     <string name="coles_store_dialog_hint">输入 4 位 Coles 门店编号（例如 Casuarina 为 0404）。留空则自动从 Coles 登录会话检测。</string>
     <string name="coles_store_label">门店编号（例如 0404）</string>
-    <string name="radar_store_local">当前价格门店：Coles #%1$s</string>
+    <string name="radar_store_local">当前扫描门店：%1$s</string>
     <string name="radar_store_default">当前使用 Coles 默认门店价（可在设置中绑定本地门店）</string>
+    <string name="radar_lowest_at">最低 %1$s · %2$s</string>
+    <string name="radar_receipt_fallback">网上无此规格，按小票价格</string>
+    <string name="coles_store_auto_detected">自动（%1$s）</string>
 </resources>
 

@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WatchItem::class,
         PriceSnapshot::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -121,6 +121,53 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS price_snapshots_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        watchId INTEGER NOT NULL,
+                        productId INTEGER NOT NULL,
+                        store TEXT NOT NULL,
+                        capturedAt INTEGER NOT NULL,
+                        weekStart INTEGER NOT NULL,
+                        priceCents INTEGER NOT NULL,
+                        wasPriceCents INTEGER,
+                        unitPriceCents INTEGER NOT NULL,
+                        unitBasis TEXT NOT NULL,
+                        promoLabel TEXT,
+                        source TEXT NOT NULL,
+                        storeCode TEXT NOT NULL DEFAULT '',
+                        FOREIGN KEY(watchId) REFERENCES watchlist(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(productId) REFERENCES products(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO price_snapshots_new (
+                        id, watchId, productId, store, capturedAt, weekStart,
+                        priceCents, wasPriceCents, unitPriceCents, unitBasis, promoLabel, source, storeCode
+                    )
+                    SELECT
+                        id, watchId, productId, store, capturedAt, weekStart,
+                        priceCents, wasPriceCents, unitPriceCents, unitBasis, promoLabel, source,
+                        COALESCE(storeCode, '')
+                    FROM price_snapshots
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE price_snapshots")
+                db.execSQL("ALTER TABLE price_snapshots_new RENAME TO price_snapshots")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_price_snapshots_watchId ON price_snapshots (watchId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_price_snapshots_productId ON price_snapshots (productId)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_price_snapshots_watchId_store_weekStart_storeCode " +
+                        "ON price_snapshots (watchId, store, weekStart, storeCode)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -132,7 +179,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "grocery-prices.db",
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                 ).build().also { instance = it }
             }
         }

@@ -3,6 +3,7 @@ package com.grocery.pricetracker
 import com.grocery.pricetracker.domain.CatalogueHit
 import com.grocery.pricetracker.domain.CataloguePricing
 import com.grocery.pricetracker.domain.ColesCatalogue
+import com.grocery.pricetracker.domain.ColesStores
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.HalfPriceCycle
 import com.grocery.pricetracker.domain.PriceObservation
@@ -248,5 +249,37 @@ class CataloguePricingTest {
         val obs = CataloguePricing.observationsFor(snaps, isKg = true)
         assertEquals(1, obs.size)
         assertEquals(350L, obs[0].unitPriceCents)
+    }
+
+    @Test
+    fun multiStoreLowestAndFrequentDetection() {
+        val frequent = ColesStores.detectFrequentStores(
+            listOf("Coles Casuarina", "Coles Darwin", "Coles Casuarina", "Palmerston"),
+        )
+        assertEquals(listOf("0404", "0460", "0450"), frequent.map { it.id })
+        assertEquals(listOf("0460", "0404"), ColesStores.parseStoreList("Darwin, 404, 0460"))
+        assertEquals("Coles Darwin", ColesStores.displayName("0460"))
+
+        val snaps = listOf(
+            PriceSnapshot(
+                watchId = 1, productId = 1, store = Store.COLES, capturedAt = 100L, weekStart = 20452L,
+                priceCents = 290, wasPriceCents = null, unitPriceCents = 290, unitBasis = "EACH",
+                promoLabel = null, source = "coles_catalogue", storeCode = "0404",
+            ),
+            PriceSnapshot(
+                watchId = 1, productId = 1, store = Store.COLES, capturedAt = 200L, weekStart = 20452L,
+                priceCents = 190, wasPriceCents = null, unitPriceCents = 190, unitBasis = "EACH",
+                promoLabel = null, source = "coles_catalogue", storeCode = "0460",
+            ),
+        )
+        val summary = CataloguePricing.summarizeCurrentWeek(snaps, isKg = false)!!
+        assertEquals("0460", summary.lowest.storeCode)
+        assertEquals("Coles Darwin", summary.lowest.storeName)
+        assertEquals(190L, summary.lowest.priceCents)
+        assertEquals(listOf("0460", "0404"), summary.quotes.map { it.storeCode })
+
+        val obs = CataloguePricing.observationsFor(snaps, isKg = false)
+        assertEquals(1, obs.size)
+        assertEquals(190L, obs.first().priceCents)
     }
 }

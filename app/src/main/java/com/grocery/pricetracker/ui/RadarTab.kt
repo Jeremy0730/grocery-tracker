@@ -55,6 +55,7 @@ import com.grocery.pricetracker.domain.DealState
 import com.grocery.pricetracker.domain.DealVerdict
 import com.grocery.pricetracker.domain.HalfPriceCycle
 import com.grocery.pricetracker.domain.CataloguePricing
+import com.grocery.pricetracker.domain.ColesStores
 import com.grocery.pricetracker.domain.Money
 import com.grocery.pricetracker.domain.PriceObservation
 import com.grocery.pricetracker.domain.UnitBasis
@@ -77,6 +78,7 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
     val running = status?.running == true && status?.task == SyncService.TASK_PRICES
     var editingTarget by remember { mutableStateOf<WatchItemRow?>(null) }
     var verdicts by remember { mutableStateOf<Map<Long, DealVerdict>>(emptyMap()) }
+    var summaries by remember { mutableStateOf<Map<Long, CataloguePricing.MultiStoreSummary>>(emptyMap()) }
     var syncedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var retryState by remember { mutableStateOf(RadarScheduler.retryState(context)) }
     var pendingForceAll by remember { mutableStateOf(false) }
@@ -86,13 +88,16 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
         syncedIds = vm.repo.syncedWatchIdsForWeek(weekStart)
         retryState = RadarScheduler.retryState(context)
         val map = LinkedHashMap<Long, DealVerdict>()
+        val sumMap = LinkedHashMap<Long, CataloguePricing.MultiStoreSummary>()
         for (row in watchlist) {
             val isKg = row.unitType == com.grocery.pricetracker.model.UnitType.KG
             val snaps = vm.repo.snapshotsForWatch(row.id)
             val observations = CataloguePricing.observationsFor(snaps, isKg)
             map[row.id] = HalfPriceCycle.analyse(observations, targetUnitCents = row.targetUnitPriceCents)
+            CataloguePricing.summarizeCurrentWeek(snaps, isKg)?.let { sumMap[row.id] = it }
         }
         verdicts = map
+        summaries = sumMap
     }
 
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -188,10 +193,13 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
                             }
                         }
                         val storeState = remember(status, pendingThisWeek) { ColesStorePrefs.load(context) }
-                        val storeIdShown = storeState.configuredStoreId ?: storeState.lastActiveStoreId
+                        val activeIds = storeState.lastScannedStoreIds.ifEmpty { storeState.configuredStoreIds }
                         val storeNote = when {
                             storeState.usedDefaultFallback -> stringResource(R.string.radar_store_default)
-                            !storeIdShown.isNullOrBlank() -> stringResource(R.string.radar_store_local, storeIdShown)
+                            activeIds.isNotEmpty() -> stringResource(
+                                R.string.radar_store_local,
+                                activeIds.joinToString(" · ") { ColesStores.displayName(it) },
+                            )
                             else -> null
                         }
                         if (storeNote != null) {
@@ -284,6 +292,7 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
             RadarWatchCard(
                 row = row,
                 verdict = verdict,
+                summary = summaries[row.id],
                 onOpen = { onOpenProduct(row.productId) },
                 onEditTarget = { editingTarget = row },
                 onToggle = { enabled ->
@@ -341,6 +350,7 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
 private fun RadarWatchCard(
     row: WatchItemRow,
     verdict: DealVerdict?,
+    summary: CataloguePricing.MultiStoreSummary?,
     onOpen: () -> Unit,
     onEditTarget: () -> Unit,
     onToggle: (Boolean) -> Unit,
@@ -389,8 +399,19 @@ private fun RadarWatchCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 4.dp),
                     ) {
+                        val headline = when {
+                            summary != null && summary.isReceiptFallback -> priceLabel
+                            summary != null && summary.quotes.size > 1 -> stringResource(
+                                R.string.radar_lowest_at,
+                                priceLabel,
+                                summary.lowest.storeName,
+                            )
+                            summary != null && summary.lowest.storeCode.isNotBlank() && summary.lowest.storeCode != "local" ->
+                                "$priceLabel · ${summary.lowest.storeName}"
+                            else -> priceLabel
+                        }
                         Text(
-                            priceLabel,
+                            headline,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -401,6 +422,24 @@ private fun RadarWatchCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                    if (summary != null && summary.isReceiptFallback) {
+                        Text(
+                            stringResource(R.string.radar_receipt_fallback),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    } else if (summary != null && summary.quotes.size > 1) {
+                        val breakdown = summary.quotes.joinToString(" · ") { q ->
+                            "${q.storeName} ${CataloguePricing.format(q.priceCents, displayBasis)}"
+                        }
+                        Text(
+                            breakdown,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
                 val stats = verdict.stats

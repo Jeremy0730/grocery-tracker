@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.grocery.pricetracker.sync.ImapConfig
+import com.grocery.pricetracker.domain.ColesStores
 import com.grocery.pricetracker.radar.ColesStorePrefs
 import com.grocery.pricetracker.sync.ImapPrefs
 import com.grocery.pricetracker.sync.ImapReceiptClient
@@ -148,9 +149,16 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
                 SettingRow(
                     Icons.Default.Info,
                     stringResource(R.string.coles_store_title),
-                    colesStoreState.configuredStoreId?.let { stringResource(R.string.coles_store_set, it) }
-                        ?: colesStoreState.lastActiveStoreId?.let { stringResource(R.string.coles_store_set, it) }
-                        ?: stringResource(R.string.coles_store_auto),
+                    if (colesStoreState.configuredStoreIds.isNotEmpty()) {
+                        colesStoreState.configuredStoreIds.joinToString("、") { ColesStores.displayName(it) }
+                    } else if (colesStoreState.lastScannedStoreIds.isNotEmpty()) {
+                        stringResource(
+                            R.string.coles_store_auto_detected,
+                            colesStoreState.lastScannedStoreIds.joinToString("、") { ColesStores.displayName(it) },
+                        )
+                    } else {
+                        stringResource(R.string.coles_store_auto)
+                    },
                 ) {
                     colesStoreState = ColesStorePrefs.load(context)
                     showStoreDialog = true
@@ -233,7 +241,7 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
 
 
     if (showStoreDialog) {
-        var input by remember(colesStoreState) { mutableStateOf(colesStoreState.configuredStoreId.orEmpty()) }
+        var input by remember(colesStoreState) { mutableStateOf(colesStoreState.configuredStoreIds.joinToString(", ")) }
         AlertDialog(
             onDismissRequest = { showStoreDialog = false },
             title = { Text(stringResource(R.string.coles_store_title)) },
@@ -254,7 +262,7 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
             },
             confirmButton = {
                 Button(onClick = {
-                    ColesStorePrefs.setConfiguredStoreId(context, input)
+                    ColesStorePrefs.setConfiguredStoreIds(context, input)
                     colesStoreState = ColesStorePrefs.load(context)
                     showStoreDialog = false
                 }) {

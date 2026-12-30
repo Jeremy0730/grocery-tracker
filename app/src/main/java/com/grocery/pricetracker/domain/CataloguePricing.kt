@@ -63,30 +63,88 @@ object CataloguePricing {
     fun format(cents: Long, basis: UnitBasis): String =
         if (basis == UnitBasis.PER_KG) UnitPrice.format(cents, basis) else Money.format(cents)
 
+    data class StoreQuote(
+        val storeCode: String,
+        val storeName: String,
+        val priceCents: Long,
+        val wasPriceCents: Long?,
+        val source: String,
+    )
+
+    data class MultiStoreSummary(
+        val lowest: StoreQuote,
+        val quotes: List<StoreQuote>,
+        val isReceiptFallback: Boolean,
+    )
+
+    private fun trackedCents(snap: PriceSnapshot, isKg: Boolean): Long =
+        if (isKg && snap.unitBasis == UnitBasis.PER_KG.name) snap.unitPriceCents else snap.priceCents
+
+    /**
+     * Summarizes the latest week's per-store quotes (sorted ascending by price).
+     * Prefers local-store snapshots over national "default" fallback when both exist in the same week.
+     */
+    fun summarizeCurrentWeek(snapshots: List<PriceSnapshot>, isKg: Boolean): MultiStoreSummary? {
+        if (snapshots.isEmpty()) return null
+        val latestWeek = snapshots.maxOf { it.weekStart }
+        val weekSnaps = snapshots.filter { it.weekStart == latestWeek }
+        val onlineLocal = weekSnaps.filter {
+            it.source != "receipt_fallback" && it.storeCode.isNotBlank() && it.storeCode != "default" && it.storeCode != "7674"
+        }
+        val active = when {
+            onlineLocal.isNotEmpty() -> onlineLocal
+            weekSnaps.any { it.source != "receipt_fallback" } -> weekSnaps.filter { it.source != "receipt_fallback" }
+            else -> weekSnaps
+        }
+        val quotes = active
+            .groupBy { it.storeCode.ifBlank { "local" } }
+            .values
+            .map { group ->
+                val latest = group.maxBy { it.capturedAt }
+                val code = latest.storeCode.ifBlank { "local" }
+                StoreQuote(
+                    storeCode = code,
+                    storeName = ColesStores.displayName(code),
+                    priceCents = trackedCents(latest, isKg),
+                    wasPriceCents = latest.wasPriceCents,
+                    source = latest.source,
+                )
+            }
+            .sortedBy { it.priceCents }
+        val lowest = quotes.firstOrNull() ?: return null
+        val receiptOnly = active.all { it.source == "receipt_fallback" }
+        return MultiStoreSummary(lowest = lowest, quotes = quotes, isReceiptFallback = receiptOnly)
+    }
+
+    /**
+     * Builds weekly observations for cycle/deal analysis.
+     * When multiple local stores are captured in the same week, uses the lowest local store price
+     * for that week so alerts fire whenever any watched store hits a deal, while never mixing
+     * national "default" fallback prices with local store history.
+     */
     fun observationsFor(snapshots: List<PriceSnapshot>, isKg: Boolean): List<PriceObservation> {
         val basis = if (isKg) UnitBasis.PER_KG else UnitBasis.EACH
-        val latestStore = snapshots.maxByOrNull { it.weekStart }?.storeCode
-        val consistent = if (latestStore != null) {
-            // Keep history on the same store pricing basis (avoid mixing national fallback with local store).
-            val filtered = snapshots.filter { it.storeCode == latestStore || (it.storeCode == null && latestStore != "default") }
-            filtered.ifEmpty { snapshots }
+        val hasLocal = snapshots.any { it.storeCode.isNotBlank() && it.storeCode != "default" && it.storeCode != "7674" }
+        val pool = if (hasLocal) {
+            snapshots.filter { it.storeCode != "default" && it.storeCode != "7674" }
         } else {
             snapshots
         }
-        return consistent.map { snap ->
-            val trackedCents = if (isKg && snap.unitBasis == UnitBasis.PER_KG.name) {
-                snap.unitPriceCents
-            } else {
-                snap.priceCents
+        return pool
+            .groupBy { it.weekStart }
+            .toSortedMap()
+            .values
+            .map { weekGroup ->
+                val best = weekGroup.minBy { trackedCents(it, isKg) }
+                val cents = trackedCents(best, isKg)
+                PriceObservation(
+                    weekStart = best.weekStart,
+                    priceCents = cents,
+                    wasPriceCents = best.wasPriceCents,
+                    unitPriceCents = cents,
+                    unitBasis = basis,
+                    promoLabel = best.promoLabel,
+                )
             }
-            PriceObservation(
-                weekStart = snap.weekStart,
-                priceCents = trackedCents,
-                wasPriceCents = snap.wasPriceCents,
-                unitPriceCents = trackedCents,
-                unitBasis = basis,
-                promoLabel = snap.promoLabel,
-            )
-        }
     }
 }

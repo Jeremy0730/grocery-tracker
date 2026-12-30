@@ -237,7 +237,7 @@ data class WatchItem(
     indices = [
         Index("watchId"),
         Index("productId"),
-        Index(value = ["watchId", "store", "weekStart"], unique = true),
+        Index(value = ["watchId", "store", "weekStart", "storeCode"], unique = true),
     ],
 )
 data class PriceSnapshot(
@@ -257,7 +257,7 @@ data class PriceSnapshot(
     /** `coles_catalogue`, `shelf_check`, or `manual`. */
     val source: String,
     /** Local store ID (e.g. "0404") or "default" when national fallback was used. */
-    val storeCode: String? = null,
+    val storeCode: String = "",
 )
 
 data class WatchItemRow(
@@ -272,4 +272,12 @@ data class WatchItemRow(
     val productName: String,
     val unitType: UnitType,
     val imagePath: String?,
+)
+
+
+data class ReceiptPriceRow(
+    val unitPriceCents: Long,
+    val unitType: UnitType,
+    val purchasedAt: Long,
+    val storeName: String?,
 )

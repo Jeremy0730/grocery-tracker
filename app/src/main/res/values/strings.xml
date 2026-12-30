@@ -429,7 +429,10 @@
     <string name="coles_store_set">Store #%1$s</string>
     <string name="coles_store_dialog_hint">Enter your 4-digit Coles store ID (e.g. 0404 for Coles Casuarina). Leave blank to auto-detect from your Coles WebView session.</string>
     <string name="coles_store_label">Store ID (e.g. 0404)</string>
-    <string name="radar_store_local">Pricing store: Coles #%1$s</string>
+    <string name="radar_store_local">Pricing store: %1$s</string>
     <string name="radar_store_default">Using Coles default store prices (set your local store in Settings)</string>
+    <string name="radar_lowest_at">Lowest %1$s · %2$s</string>
+    <string name="radar_receipt_fallback">Not listed online · receipt price</string>
+    <string name="coles_store_auto_detected">Auto (%1$s)</string>
 </resources>
 

@@ -352,11 +352,32 @@ interface TrackerDao {
     @Query(
         """
         SELECT * FROM price_snapshots
-        WHERE watchId = :watchId AND store = :store AND weekStart = :weekStart
+        WHERE watchId = :watchId AND store = :store AND weekStart = :weekStart AND storeCode = :storeCode
         LIMIT 1
         """,
     )
-    suspend fun snapshotForWeek(watchId: Long, store: Store, weekStart: Long): PriceSnapshot?
+    suspend fun snapshotForWeek(watchId: Long, store: Store, weekStart: Long, storeCode: String): PriceSnapshot?
+
+    @Query(
+        """
+        SELECT storeName FROM purchases
+        WHERE store = :store AND storeName IS NOT NULL AND TRIM(storeName) != ''
+        """,
+    )
+    suspend fun receiptStoreNames(store: Store): List<String>
+
+    @Query(
+        """
+        SELECT pl.unitPriceCents AS unitPriceCents, pl.unitType AS unitType,
+               pu.purchasedAt AS purchasedAt, pu.storeName AS storeName
+        FROM purchase_lines pl
+        INNER JOIN purchases pu ON pu.id = pl.purchaseId
+        WHERE pl.productId = :productId AND pu.store = :store AND pl.unitPriceCents > 0
+        ORDER BY pu.purchasedAt DESC, pl.id DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun latestReceiptPrice(productId: Long, store: Store): ReceiptPriceRow?
 
     @Insert
     suspend fun insertSnapshot(snapshot: PriceSnapshot): Long
