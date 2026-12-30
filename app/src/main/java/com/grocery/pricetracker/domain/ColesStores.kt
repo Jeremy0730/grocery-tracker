@@ -17,6 +17,7 @@ object ColesStores {
         ColesStore("0460", "Coles Darwin", listOf("darwin", "darwin city", "mitchell")),
         ColesStore("0450", "Coles Palmerston", listOf("palmerston", "oasis", "gateway")),
         ColesStore("0486", "Coles Coolalinga", listOf("coolalinga")),
+        ColesStore("0472", "Coles Marrara", listOf("marrara", "northlakes")),
         ColesStore("0418", "Coles Alice Springs", listOf("alice springs")),
     )
 

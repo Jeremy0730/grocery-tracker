@@ -259,6 +259,8 @@ class CataloguePricingTest {
         assertEquals(listOf("0404", "0460", "0450"), frequent.map { it.id })
         assertEquals(listOf("0460", "0404"), ColesStores.parseStoreList("Darwin, 404, 0460"))
         assertEquals("Coles Darwin", ColesStores.displayName("0460"))
+        assertEquals("0472", ColesStores.resolve("Northlakes")?.id)
+        assertEquals("inStore", com.grocery.pricetracker.radar.ColesStorePrefs.parseCookieValue("a=1; shopping-method=inStore; b=2", "shopping-method"))
 
         val snaps = listOf(
             PriceSnapshot(

@@ -74,6 +74,7 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
 
         val configuredStores = appContext?.let { ColesStorePrefs.load(it).configuredStoreIds }.orEmpty()
         val originalCookieStore = ColesStorePrefs.detectFromWebViewCookies()
+        val originalShoppingMethod = ColesStorePrefs.detectShoppingMethodFromCookies()
         val receiptStoreNames = repo.receiptStoreNames(Store.COLES)
         val frequentFromReceipts = ColesStores.detectFrequentStores(receiptStoreNames, maxStores = 4).map { it.id }
         val targetStores = if (configuredStores.isNotEmpty()) {
@@ -275,7 +276,7 @@ class ColesPriceSync(private val webSession: WebSession?, private val appContext
             }
         }
         } finally {
-            originalCookieStore?.let { ColesStorePrefs.applyStoreCookie(it) }
+            ColesStorePrefs.restoreCookies(originalCookieStore, originalShoppingMethod)
         }
 
         val elapsedSec = (System.currentTimeMillis() - startMs) / 1000L

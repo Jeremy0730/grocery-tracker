@@ -82,6 +82,20 @@ object ColesStorePrefs {
         return null
     }
 
+    fun parseCookieValue(cookieHeader: String?, targetName: String): String? {
+        if (cookieHeader.isNullOrBlank()) return null
+        for (part in cookieHeader.split(';')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val name = part.substring(0, idx).trim()
+            val value = part.substring(idx + 1).trim()
+            if (name.equals(targetName, ignoreCase = true) && value.isNotEmpty()) {
+                return value
+            }
+        }
+        return null
+    }
+
     fun detectFromWebViewCookies(): String? {
         val raw = runCatching {
             CookieManager.getInstance().getCookie("https://www.coles.com.au")
@@ -89,20 +103,62 @@ object ColesStorePrefs {
         return parseStoreIdFromCookie(raw)
     }
 
-    fun applyStoreCookie(storeId: String) {
+    fun detectShoppingMethodFromCookies(): String? {
+        val raw = runCatching {
+            CookieManager.getInstance().getCookie("https://www.coles.com.au")
+        }.getOrNull()
+        return parseCookieValue(raw, "shopping-method")
+    }
+
+    /**
+     * Switches the active Coles store and shopping method (default "inStore" so Coles returns
+     * each store's actual in-store shelf price rather than regional Click & Collect pricing).
+     * Clears duplicate .coles.com.au domain cookies so only one clean host-only cookie is sent.
+     */
+    fun applyStoreCookie(storeId: String, shoppingMethod: String = "inStore") {
         val norm = normalizeStoreId(storeId) ?: return
         runCatching {
             val cm = CookieManager.getInstance()
-            // Overwrite both host-only (www.coles.com.au) and domain (.coles.com.au) cookies so the
-            // original host-only cookie cannot shadow the new store ID.
+            cm.setCookie(
+                "https://www.coles.com.au",
+                "fulfillmentStoreId=; Path=/; Domain=.coles.com.au; Max-Age=0; Secure",
+            )
+            cm.setCookie(
+                "https://www.coles.com.au",
+                "shopping-method=; Path=/; Domain=.coles.com.au; Max-Age=0; Secure",
+            )
             cm.setCookie(
                 "https://www.coles.com.au",
                 "fulfillmentStoreId=$norm; Path=/; Secure",
             )
+            if (shoppingMethod.isNotBlank()) {
+                cm.setCookie(
+                    "https://www.coles.com.au",
+                    "shopping-method=$shoppingMethod; Path=/; Secure",
+                )
+            }
+            cm.flush()
+        }
+    }
+
+    fun restoreCookies(storeId: String?, shoppingMethod: String?) {
+        val norm = normalizeStoreId(storeId)
+        runCatching {
+            val cm = CookieManager.getInstance()
             cm.setCookie(
                 "https://www.coles.com.au",
-                "fulfillmentStoreId=$norm; Path=/; Domain=.coles.com.au; Secure",
+                "fulfillmentStoreId=; Path=/; Domain=.coles.com.au; Max-Age=0; Secure",
             )
+            cm.setCookie(
+                "https://www.coles.com.au",
+                "shopping-method=; Path=/; Domain=.coles.com.au; Max-Age=0; Secure",
+            )
+            if (norm != null) {
+                cm.setCookie("https://www.coles.com.au", "fulfillmentStoreId=$norm; Path=/; Secure")
+            }
+            if (!shoppingMethod.isNullOrBlank()) {
+                cm.setCookie("https://www.coles.com.au", "shopping-method=$shoppingMethod; Path=/; Secure")
+            }
             cm.flush()
         }
     }
