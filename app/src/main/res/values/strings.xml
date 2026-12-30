@@ -346,8 +346,8 @@
     <string name="radar_pause">Pause</string>
     <string name="radar_resume">Resume</string>
     <string name="radar_set_target">Set target</string>
-    <string name="radar_target_title">Target unit price</string>
-    <string name="radar_target_hint">Normalised unit price that counts as a good buy for you (for example 1.50 for $1.50/100g).</string>
+    <string name="radar_target_title">Target price</string>
+    <string name="radar_target_hint">Item price that counts as a good buy for you (for example 1.50 for $1.50 each, or $/kg for weighted items).</string>
     <string name="radar_target_label">Dollars</string>
     <string name="radar_target_value">Target %1$s</string>
     <string name="radar_stat_low">Low %1$s</string>
@@ -386,4 +386,37 @@
     <string name="radar_deal_record_low">record low</string>
     <string name="radar_deal_half_price">half price</string>
     <string name="radar_deal_below_target">below target</string>
+
+    <string name="share_ereceipt_label">Import e-receipt</string>
+    <string name="ereceipt_import_title">Import e-receipt (PDF / .eml / text)</string>
+    <string name="ereceipt_import_desc">Import a Coles e-receipt file with automatic duplicate detection</string>
+    <string name="ereceipt_imported">Imported e-receipt (%1$d items)</string>
+    <string name="ereceipt_duplicate_skipped">Already imported — skipped duplicate order</string>
+    <string name="ereceipt_no_items">No receipt items found in that file</string>
+    <string name="ereceipt_import_failed">E-receipt import failed: %1$s</string>
+    <string name="imap_title">IMAP e-receipt mail sync</string>
+    <string name="imap_desc">Pull Coles e-receipt emails locally using an app password</string>
+    <string name="imap_configured_desc">Configured: %1$s · tap to sync or edit</string>
+    <string name="imap_outlook_note">Note: Microsoft retired password/app-password IMAP for personal Outlook accounts. For Outlook, either share the Coles e-receipt PDF into GroceryTracker or forward Coles receipts to an IMAP mailbox (e.g. Gmail/Foxmail with an app password).</string>
+    <string name="imap_host">IMAP host</string>
+    <string name="imap_port">Port</string>
+    <string name="imap_email">Email address</string>
+    <string name="imap_password">App password</string>
+    <string name="imap_folder">Folder</string>
+    <string name="imap_sender">Sender filter</string>
+    <string name="imap_incomplete">Fill in host, email, and app password first</string>
+    <string name="imap_syncing">Syncing mail…</string>
+    <string name="imap_save_and_sync">Save &amp; sync</string>
+    <string name="imap_sync_done">Imported %1$d new, skipped %2$d duplicates (scanned %3$d emails)</string>
+    <string name="imap_sync_failed">Mail sync failed: %1$s</string>
+    <string name="radar_week_progress">%1$d/%2$d synced this week</string>
+    <string name="radar_last_sync">Last sync %1$s</string>
+    <string name="radar_pending_with_retry">%1$d pending · auto-retry around %2$s</string>
+    <string name="radar_pending_only">%1$d pending this week</string>
+    <string name="radar_retry_pending">Retry pending</string>
+    <string name="radar_refresh_all">Refresh all</string>
+    <string name="radar_partial_retry">Synced %1$d so far; %2$d pending retry later</string>
+    <string name="radar_already_synced">All %1$d watched items already synced this week</string>
+    <string name="radar_was_price">Was %1$s</string>
 </resources>
+

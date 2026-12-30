@@ -385,4 +385,19 @@ interface TrackerDao {
 
     @Query("UPDATE watchlist SET productId = :keep WHERE id = :watchId")
     suspend fun reassignWatchProduct(watchId: Long, keep: Long)
+
+    @Query("SELECT * FROM purchases WHERE store = :store AND purchasedAt BETWEEN :fromDay AND :toDay")
+    suspend fun purchasesForStoreInRange(store: Store, fromDay: Long, toDay: Long): List<Purchase>
+
+    @Query("SELECT * FROM purchase_lines WHERE purchaseId = :purchaseId")
+    suspend fun linesForPurchase(purchaseId: Long): List<PurchaseLine>
+
+    @Query("SELECT * FROM purchases WHERE externalId = :externalId LIMIT 1")
+    suspend fun findPurchaseByExternalId(externalId: String): Purchase?
+
+    @Query("UPDATE purchases SET storeName = :storeName WHERE id = :id AND (storeName IS NULL OR storeName = '')")
+    suspend fun setStoreNameById(id: Long, storeName: String)
+
+    @Query("SELECT * FROM price_snapshots WHERE weekStart = :weekStart")
+    suspend fun snapshotsForWeek(weekStart: Long): List<PriceSnapshot>
 }

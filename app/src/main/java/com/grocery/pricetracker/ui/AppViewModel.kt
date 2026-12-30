@@ -133,6 +133,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         importSession = null
     }
 
+    /** Imports an e-receipt file (PDF, .eml, .txt, .html) with two-layer deduplication. */
+    fun importEReceiptUri(uri: Uri, mimeType: String? = null, onDone: (String) -> Unit) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val msg = try {
+                val parsed = com.grocery.pricetracker.sync.ReceiptFileReader.parseUri(context, uri, mimeType)
+                saveParsedEReceipt(parsed)
+            } catch (e: Exception) {
+                str(R.string.ereceipt_import_failed, e.message ?: "")
+            }
+            onDone(msg)
+        }
+    }
+
+    /** Imports an e-receipt from shared plain text or HTML email body with two-layer deduplication. */
+    fun importEReceiptText(text: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val msg = try {
+                val parsed = com.grocery.pricetracker.domain.ColesReceiptParser.parseText(text)
+                saveParsedEReceipt(parsed)
+            } catch (e: Exception) {
+                str(R.string.ereceipt_import_failed, e.message ?: "")
+            }
+            onDone(msg)
+        }
+    }
+
+    private suspend fun saveParsedEReceipt(parsed: com.grocery.pricetracker.domain.ColesReceiptParser.ParsedReceipt): String {
+        if (parsed.items.isEmpty()) return str(R.string.ereceipt_no_items)
+        val lines = parsed.items.map {
+            SavedLine(it.name, null, it.quantity, it.unitType, it.unitPriceCents, it.lineTotalCents)
+        }
+        return when (
+            val res = repo.importReceipt(
+                store = parsed.store,
+                externalId = parsed.externalId,
+                date = parsed.date ?: LocalDate.now(),
+                timeMinutes = parsed.timeMinutes,
+                lines = lines,
+                storeName = parsed.storeName,
+            )
+        ) {
+            is com.grocery.pricetracker.data.ImportReceiptResult.Imported ->
+                str(R.string.ereceipt_imported, res.itemCount)
+            is com.grocery.pricetracker.data.ImportReceiptResult.Duplicate ->
+                str(R.string.ereceipt_duplicate_skipped)
+            com.grocery.pricetracker.data.ImportReceiptResult.Empty ->
+                str(R.string.ereceipt_no_items)
+        }
+    }
+
     /** Returns an error message, or null after saving. */
     suspend fun saveImport(): String? {
         val session = importSession ?: return str(R.string.err_nothing_to_save)
@@ -174,3 +225,4 @@ fun DateRange.bounds(custom: Pair<LocalDate, LocalDate>?, today: LocalDate = Loc
         DateRange.CUSTOM -> custom?.let { it.first to it.second } ?: (null to null)
         else -> today.minusDays(days!!) to today
     }
+

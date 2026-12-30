@@ -7,15 +7,20 @@ import com.grocery.pricetracker.data.WatchItem
 import com.grocery.pricetracker.domain.CatalogueHit
 import com.grocery.pricetracker.domain.ColesCatalogue
 import com.grocery.pricetracker.domain.ColesMatch
-import com.grocery.pricetracker.domain.UnitPrice
+import com.grocery.pricetracker.domain.RadarRetryPolicy
+import com.grocery.pricetracker.domain.UnitBasis
+import com.grocery.pricetracker.model.UnitType
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.str
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
- * Captures weekly Coles catalogue prices for watched items, slowly and politely.
- * Stops cleanly when Coles shows its bot-check block page.
+ * Captures weekly Coles catalogue prices for watched items without requiring a Coles login,
+ * slowly and politely. Supports per-item resumable runs: items already captured this week are
+ * skipped on retries, and on bot-check or transient network failures the run stops politely
+ * instead of hammering Coles.
  */
 class ColesPriceSync(private val webSession: WebSession?) {
     private val session: WebSession get() = webSession ?: error("no web session")
@@ -23,7 +28,11 @@ class ColesPriceSync(private val webSession: WebSession?) {
     data class Result(
         val captured: Int,
         val shelfFallback: Int,
+        val alreadySynced: Int,
+        val pendingCount: Int,
         val skipped: Int,
+        val blocked: Boolean,
+        val errorMessage: String?,
         val deals: List<DealHit>,
     )
 
@@ -37,21 +46,29 @@ class ColesPriceSync(private val webSession: WebSession?) {
     suspend fun capture(
         repo: Repository,
         watches: List<WatchItem>,
+        alreadyCapturedIds: Set<Long> = emptySet(),
+        forceRefreshAll: Boolean = false,
         progress: (index: Int, total: Int, note: String) -> Unit,
         isDeal: suspend (WatchItem) -> String?,
     ): Result {
         val coles = watches.filter { it.store == Store.COLES && it.enabled }
+        val toFetch = RadarRetryPolicy.pendingItems(coles, alreadyCapturedIds, { it.id }, forceRefreshAll)
+        val alreadySynced = coles.size - toFetch.size
         var captured = 0
         var shelfFallback = 0
         var skipped = 0
+        var blocked = false
+        var errorMessage: String? = null
         val deals = ArrayList<DealHit>()
         var searched = 0
+        var processed = 0
 
-        for ((index, watch) in coles.withIndex()) {
-            progress(index + 1, coles.size, "")
+        for ((index, watch) in toFetch.withIndex()) {
+            progress(alreadySynced + index + 1, coles.size, "")
             val product = repo.getProduct(watch.productId)
             if (product == null) {
                 skipped++
+                processed++
                 continue
             }
             if (searched > 0) {
@@ -59,8 +76,30 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 if (searched % 4 == 0) politePause(25_000, 15_000)
             }
             searched++
-            val found = search(product.name, watch.catalogueId)
-            val hit = pickHit(product.name, watch, found.hits)
+
+            var found = SearchResult(emptyList(), "")
+            var hit: CatalogueHit? = null
+            try {
+                val queries = ColesMatch.searchQueries(product.name)
+                for ((qi, q) in queries.withIndex()) {
+                    if (qi > 0) politePause(3_000, 2_000)
+                    found = search(q, if (qi == 0) watch.catalogueId else null)
+                    hit = pickHit(product.name, watch, found.hits)
+                    Log.i(TAG, "search q='$q' hits=${found.hits.size} matched=${hit?.id}:${hit?.name} (${hit?.size}) price=${hit?.priceCents}")
+                    if (hit?.priceCents != null) break
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BlockedException) {
+                Log.w(TAG, "Coles bot-check hit at ${index + 1}/${toFetch.size}; stopping politely")
+                blocked = true
+                errorMessage = "blocked"
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "Transient fetch failure at ${index + 1}/${toFetch.size}: ${e.message}")
+                errorMessage = e.message ?: "network error"
+                break
+            }
             if (hit?.priceCents == null) {
                 val usedShelf = repo.snapshotFromShelf(watch)
                 if (usedShelf) {
@@ -68,7 +107,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
                     isDeal(watch)?.let { reason ->
                         deals += DealHit(watch.id, watch.productId, product.name, reason)
                     }
-                    progress(index + 1, coles.size, str(R.string.radar_shelf_fallback))
+                    progress(alreadySynced + index + 1, coles.size, str(R.string.radar_shelf_fallback))
                 } else {
                     skipped++
                     val why = when {
@@ -77,37 +116,42 @@ class ColesPriceSync(private val webSession: WebSession?) {
                         else -> str(R.string.radar_skip_price)
                     }
                     Log.i(TAG, "no price name=${product.name} hits=${found.hits.size}")
-                    progress(index + 1, coles.size, why)
+                    progress(alreadySynced + index + 1, coles.size, why)
                 }
+                processed++
                 continue
             }
 
             if (watch.catalogueId.isNullOrBlank()) {
                 repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
             }
-            val normalised = UnitPrice.normalise(
-                priceCents = hit.priceCents,
-                sizeText = hit.size.ifBlank { product.name },
-                unitType = product.unitType,
-                catalogueUnitCents = hit.unitPriceCents,
-                catalogueUnitMeasure = hit.unitMeasure,
-            )
+            val (trackedCents, trackedBasis) = if (product.unitType == UnitType.KG) {
+                val perKg = hit.unitPriceCents?.takeIf {
+                    hit.unitMeasure?.lowercase()?.replace(" ", "") in setOf("1kg", "kg")
+                } ?: hit.priceCents
+                perKg to UnitBasis.PER_KG
+            } else {
+                hit.priceCents to UnitBasis.EACH
+            }
             repo.recordSnapshot(
                 watchId = watch.id,
                 productId = watch.productId,
                 store = Store.COLES,
                 priceCents = hit.priceCents,
                 wasPriceCents = hit.wasPriceCents,
-                unitPriceCents = normalised.cents,
-                unitBasis = normalised.basis.name,
+                unitPriceCents = trackedCents,
+                unitBasis = trackedBasis.name,
                 promoLabel = hit.promoLabel,
                 source = Repository.SOURCE_COLES,
             )
             captured++
+            processed++
             isDeal(watch)?.let { reason ->
                 deals += DealHit(watch.id, watch.productId, product.name, reason)
             }
         }
+
+        val pendingCount = (toFetch.size - processed).coerceAtLeast(0)
 
         // Non-Coles watches (e.g. Woolworths): shelf / manual only.
         for (watch in watches.filter { it.store != Store.COLES && it.enabled }) {
@@ -122,7 +166,16 @@ class ColesPriceSync(private val webSession: WebSession?) {
             }
         }
 
-        return Result(captured, shelfFallback, skipped, deals)
+        return Result(
+            captured = captured,
+            shelfFallback = shelfFallback,
+            alreadySynced = alreadySynced,
+            pendingCount = pendingCount,
+            skipped = skipped,
+            blocked = blocked,
+            errorMessage = errorMessage,
+            deals = deals,
+        )
     }
 
     private fun pickHit(productName: String, watch: WatchItem, hits: List<CatalogueHit>): CatalogueHit? {
@@ -139,17 +192,12 @@ class ColesPriceSync(private val webSession: WebSession?) {
             if (byId.hits.isNotEmpty()) return byId
         }
         val quoted = JSONObject.quote(query)
-        val fetched = call(
-            """
-            if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
-            const r = await fetch('/search/products?q=' + encodeURIComponent($quoted), {credentials: 'include', headers: {'Accept': 'text/html'}});
-            const html = await r.text();
-            if (r.status === 429 || /Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
-            const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-            return m ? m[1] : '';
-            """.trimIndent(),
-        )
-        val fromFetch = ColesCatalogue.hitsFromNextData(fetched)
+        val fetched = probe(call(fetchScript("'/search/products?q=' + encodeURIComponent($quoted)")))
+        if (fetched.serverError) {
+            Log.w(TAG, "search q='$query' HTTP ${fetched.status} error page; not treating as an empty catalogue")
+            throw java.io.IOException("Coles search HTTP ${fetched.status}")
+        }
+        val fromFetch = ColesCatalogue.hitsFromNextData(fetched.next)
         if (fromFetch.isNotEmpty()) return SearchResult(fromFetch, "")
 
         val where = call(
@@ -167,15 +215,12 @@ class ColesPriceSync(private val webSession: WebSession?) {
         )
         if (where == "NAV") delay(2_500)
         repeat(8) {
-            val json = call(
-                """
-                const html = document.documentElement ? document.documentElement.innerHTML : '';
-                if (/Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
-                const next = document.getElementById('__NEXT_DATA__');
-                return next && next.textContent ? next.textContent : '';
-                """.trimIndent(),
-            )
-            val hits = ColesCatalogue.hitsFromNextData(json)
+            val page = probe(call(domScript()))
+            if (page.serverError) {
+                Log.w(TAG, "search page q='$query' is a Coles error page; stopping this item")
+                throw java.io.IOException("Coles search error page")
+            }
+            val hits = ColesCatalogue.hitsFromNextData(page.next)
             if (hits.isNotEmpty()) return SearchResult(hits, "")
             delay(1_500)
         }
@@ -185,23 +230,60 @@ class ColesPriceSync(private val webSession: WebSession?) {
     private suspend fun searchById(catalogueId: String): SearchResult {
         val quoted = JSONObject.quote(catalogueId)
         return try {
-            val fetched = call(
-                """
-                if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
-                const id = $quoted;
-                const r = await fetch('/search/products?q=' + encodeURIComponent(id), {credentials: 'include', headers: {'Accept': 'text/html'}});
-                const html = await r.text();
-                if (r.status === 429 || /Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
-                const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-                return m ? m[1] : '';
-                """.trimIndent(),
-            )
-            SearchResult(ColesCatalogue.hitsFromNextData(fetched), "")
+            val fetched = probe(call(fetchScript("'/search/products?q=' + encodeURIComponent($quoted)")))
+            if (fetched.serverError) {
+                Log.w(TAG, "id search $catalogueId HTTP ${fetched.status} error page")
+                val product = probe(call(fetchScript("'/product/' + encodeURIComponent($quoted)")))
+                if (product.serverError) {
+                    throw java.io.IOException("Coles search HTTP ${fetched.status}")
+                }
+                return SearchResult(ColesCatalogue.hitsFromNextData(product.next), "")
+            }
+            SearchResult(ColesCatalogue.hitsFromNextData(fetched.next), "")
         } catch (e: BlockedException) {
+            throw e
+        } catch (e: java.io.IOException) {
             throw e
         } catch (_: Exception) {
             SearchResult(emptyList(), "")
         }
+    }
+
+    private fun fetchScript(pathExpr: String): String = """
+        if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
+        const r = await fetch($pathExpr, {credentials: 'same-origin', headers: {'Accept': 'text/html'}});
+        const html = await r.text();
+        if (r.status === 429 || /Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
+        const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+        return JSON.stringify({probe: true, status: r.status, next: m ? m[1] : ''});
+    """.trimIndent()
+
+    private fun domScript(): String = """
+        const html = document.documentElement ? document.documentElement.innerHTML : '';
+        if (/Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
+        const next = document.getElementById('__NEXT_DATA__');
+        return JSON.stringify({probe: true, status: 0, next: next && next.textContent ? next.textContent : ''});
+    """.trimIndent()
+
+    private data class PageProbe(val status: Int, val next: String, val serverError: Boolean)
+
+    private fun probe(raw: String): PageProbe {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        if (obj == null || !obj.optBoolean("probe")) {
+            return PageProbe(0, raw, isErrorNextData(raw))
+        }
+        val status = obj.optInt("status")
+        val next = obj.optString("next")
+        val serverError = status >= 500 || isErrorNextData(next)
+        return PageProbe(status, next, serverError)
+    }
+
+    private fun isErrorNextData(next: String): Boolean {
+        if (next.isBlank()) return false
+        val root = runCatching { JSONObject(next) }.getOrNull() ?: return false
+        if (root.optString("page") == "/_error") return true
+        val err = root.optJSONObject("err") ?: return false
+        return err.optInt("statusCode") >= 500
     }
 
     private suspend fun call(body: String): String {
@@ -223,3 +305,4 @@ class ColesPriceSync(private val webSession: WebSession?) {
         const val TAG = "ColesPrice"
     }
 }
+

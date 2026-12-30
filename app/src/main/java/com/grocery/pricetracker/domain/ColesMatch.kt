@@ -28,7 +28,7 @@ data class CatalogueHit(
 object ColesMatch {
     private val stop = setOf(
         "the", "a", "an", "of", "with", "and", "or", "for", "per", "kg", "each",
-        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx",
+        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx", "coles",
     )
     private val flavours = setOf(
         "passionfruit", "strawberry", "mango", "vanilla", "chocolate", "choc",
@@ -48,6 +48,27 @@ object ColesMatch {
     private const val CDN = "https://cdn.productimages.coles.com.au/productimages/"
 
     fun meaningfulTokens(text: String): Set<String> = tokens(text)
+
+    /**
+     * Produces cleaned Coles search queries from a receipt product name: strips trailing
+     * receipt noise like "1 Each", "Loose", "Per kg" while keeping pack sizes (e.g. 150g, 600g),
+     * and adds a fallback without a leading "Coles " prefix for fresh produce.
+     */
+    fun searchQueries(productName: String): List<String> {
+        val cleaned = productName
+            .replace(Regex("""(?i)\b\d+\s*(?:each|ea)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:loose|per\s*kg|approx\.?)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { productName.trim() }
+        val out = LinkedHashSet<String>()
+        out += cleaned
+        val noColes = cleaned.replace(Regex("""(?i)^coles\s+"""), "").trim()
+        if (noColes.length >= 3 && noColes != cleaned) {
+            out += noColes
+        }
+        return out.toList()
+    }
 
     /** Highest-scoring hit at or above the acceptance line, or null when nothing is close enough. */
     fun best(query: String, items: List<CatalogueHit>): CatalogueHit? {
@@ -81,8 +102,8 @@ object ColesMatch {
         for (raw in squash(text).split(' ')) {
             val word = raw.trim('.')
             if (word in stop || word.length <= 1 || word.all { it.isDigit() }) continue
-            out += word
-            if (word.endsWith('s') && word.length > 4) out += word.dropLast(1)
+            val stem = if (word.endsWith('s') && word.length > 4 && !word.endsWith("ss")) word.dropLast(1) else word
+            out += stem
         }
         return out
     }
@@ -157,3 +178,4 @@ object ColesMatch {
         return overlap
     }
 }
+

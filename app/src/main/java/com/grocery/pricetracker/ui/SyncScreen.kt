@@ -54,6 +54,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.sync.SyncService
@@ -83,6 +86,7 @@ fun SyncScreen(store: Store, onBack: () -> Unit) {
         WebView(context).also { view ->
             val session = WebSession(context, view, store.name.lowercase())
             session.install()
+            WebSession.enableAutofill(view)
             view.webViewClient = object : WebViewClient() {
                 override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
                     loading = true
@@ -91,14 +95,28 @@ fun SyncScreen(store: Store, onBack: () -> Unit) {
                 override fun onPageFinished(v: WebView?, url: String?) {
                     loading = false
                     session.injectLate()
+                    WebSession.flushCookies()
+                }
+
+                override fun doUpdateVisitedHistory(v: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(v, url, isReload)
+                    WebSession.flushCookies()
                 }
             }
             view.loadUrl(SyncService.startUrl(store))
         }
     }
-    DisposableEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                WebSession.flushCookies()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            CookieManager.getInstance().flush()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            WebSession.flushCookies()
             webView.destroy()
         }
     }
@@ -200,3 +218,4 @@ fun SyncScreen(store: Store, onBack: () -> Unit) {
         )
     }
 }
+

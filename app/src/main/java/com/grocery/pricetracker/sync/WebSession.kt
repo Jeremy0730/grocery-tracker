@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import android.view.View
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -111,6 +112,18 @@ class WebSession(private val context: Context, val webView: WebView, private val
             "https://*.coles.com.au",
         )
 
+        /** Persists WebView session cookies to disk immediately. */
+        fun flushCookies() {
+            runCatching { CookieManager.getInstance().flush() }
+        }
+
+        /** Enables Android system Autofill (Google Password Manager, Samsung Pass, 1Password) on a login WebView. */
+        fun enableAutofill(webView: WebView) {
+            webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            webView.isFocusable = true
+            webView.isFocusableInTouchMode = true
+        }
+
         fun clearLogin() {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
@@ -199,3 +212,4 @@ class WebSession(private val context: Context, val webView: WebView, private val
         """.trimIndent()
     }
 }
+

@@ -347,7 +347,7 @@
     <string name="radar_resume">恢复</string>
     <string name="radar_set_target">设目标价</string>
     <string name="radar_target_title">目标单价</string>
-    <string name="radar_target_hint">换算后的单价，达到就算划算（例如 1.50 表示 $1.50/100g）。</string>
+    <string name="radar_target_hint">商品本身的理想单价，达到就算划算（例如 1.50 表示 $1.50/件；称重商品按每公斤）。</string>
     <string name="radar_target_label">金额（元）</string>
     <string name="radar_target_value">目标 %1$s</string>
     <string name="radar_stat_low">历史低 %1$s</string>
@@ -386,4 +386,37 @@
     <string name="radar_deal_record_low">历史新低</string>
     <string name="radar_deal_half_price">半价</string>
     <string name="radar_deal_below_target">低于目标价</string>
+
+    <string name="share_ereceipt_label">导入电子小票</string>
+    <string name="ereceipt_import_title">导入电子小票（PDF / .eml / 文本）</string>
+    <string name="ereceipt_import_desc">导入 Coles 电子小票文件，自动双层去重不重复记账</string>
+    <string name="ereceipt_imported">已导入电子小票（%1$d 项商品）</string>
+    <string name="ereceipt_duplicate_skipped">该订单已存在，已自动跳过重复导入</string>
+    <string name="ereceipt_no_items">未在该内容中识别到小票商品明细</string>
+    <string name="ereceipt_import_failed">电子小票导入失败：%1$s</string>
+    <string name="imap_title">IMAP 电子小票邮箱同步</string>
+    <string name="imap_desc">通过应用专用密码本地拉取 Coles 电子小票邮件</string>
+    <string name="imap_configured_desc">已配置：%1$s · 点击同步或修改</string>
+    <string name="imap_outlook_note">提示：微软已停用个人 Outlook 邮箱的传统密码/应用密码 IMAP 登录。如使用 Outlook 收小票，建议直接在 Outlook 里将 Coles 电子小票 PDF「分享」到本应用，或在 Outlook 设置自动转发到支持应用密码 IMAP 的邮箱（如 Gmail / Foxmail）。</string>
+    <string name="imap_host">IMAP 服务器</string>
+    <string name="imap_port">端口</string>
+    <string name="imap_email">邮箱地址</string>
+    <string name="imap_password">应用专用密码</string>
+    <string name="imap_folder">文件夹</string>
+    <string name="imap_sender">发件人过滤</string>
+    <string name="imap_incomplete">请先填写服务器、邮箱和应用专用密码</string>
+    <string name="imap_syncing">正在同步邮件…</string>
+    <string name="imap_save_and_sync">保存并同步</string>
+    <string name="imap_sync_done">导入 %1$d 笔新订单，跳过 %2$d 笔重复（共扫描 %3$d 封邮件）</string>
+    <string name="imap_sync_failed">邮件同步失败：%1$s</string>
+    <string name="radar_week_progress">本周已同步 %1$d/%2$d 项</string>
+    <string name="radar_last_sync">上次同步 %1$s</string>
+    <string name="radar_pending_with_retry">待补抓 %1$d 项 · 预计 %2$s 自动重试</string>
+    <string name="radar_pending_only">本周还有 %1$d 项待补抓</string>
+    <string name="radar_retry_pending">补抓未同步项</string>
+    <string name="radar_refresh_all">全部刷新</string>
+    <string name="radar_partial_retry">已同步 %1$d 项，剩余 %2$d 项将稍后自动补抓</string>
+    <string name="radar_already_synced">本周 %1$d 项关注商品均已同步</string>
+    <string name="radar_was_price">原价 %1$s</string>
 </resources>
+

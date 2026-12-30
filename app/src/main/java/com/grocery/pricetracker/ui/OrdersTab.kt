@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
@@ -133,6 +134,12 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
             onImportStarted()
         }
     }
+    val eReceiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        vm.importEReceiptUri(uri) { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     val rangeLabel = if (vm.orderRange == DateRange.CUSTOM && vm.customRange != null) {
         "${dayText(vm.customRange!!.first)} ~ ${dayText(vm.customRange!!.second)}"
@@ -151,7 +158,21 @@ fun OrdersTab(vm: AppViewModel, onOpenOrder: (Long) -> Unit, onImportStarted: ()
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                GradientHeader(title = stringResource(R.string.orders), subtitle = stringResource(R.string.orders_subtitle)) {
+                GradientHeader(
+                    title = stringResource(R.string.orders),
+                    subtitle = stringResource(R.string.orders_subtitle),
+                    actions = {
+                        IconButton(onClick = {
+                            eReceiptPicker.launch(arrayOf("application/pdf", "message/rfc822", "text/plain", "text/html", "*/*"))
+                        }) {
+                            Icon(
+                                Icons.Default.Receipt,
+                                contentDescription = stringResource(R.string.ereceipt_import_title),
+                                tint = Color.White,
+                            )
+                        }
+                    },
+                ) {
                     Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box {
                             FilterPill(Icons.Default.CalendarMonth, rangeLabel) { rangeMenu = true }
@@ -540,3 +561,4 @@ private fun EmptyOrders(hasAny: Boolean) {
         )
     }
 }
+

@@ -46,6 +46,7 @@ data class DealVerdict(
     val stats: CycleStats,
     val currentUnitCents: Long?,
     val currentBasis: UnitBasis?,
+    val currentWasCents: Long? = null,
     val isHalfPriceWeek: Boolean,
     val ratioToWas: Double?,
     val note: String = "",
@@ -141,6 +142,7 @@ object HalfPriceCycle {
             stats = stats,
             currentUnitCents = current.unitPriceCents,
             currentBasis = current.unitBasis,
+            currentWasCents = current.wasPriceCents,
             isHalfPriceWeek = halfNow,
             ratioToWas = ratio,
         )
@@ -199,3 +201,4 @@ object HalfPriceCycle {
 
 /** Absolute day gap helper kept package-visible for tests that assert week spacing. */
 fun absDayGap(a: Long, b: Long): Long = abs(a - b)
+

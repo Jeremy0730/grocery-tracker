@@ -24,7 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.grocery.pricetracker.sync.ImapConfig
+import com.grocery.pricetracker.sync.ImapPrefs
+import com.grocery.pricetracker.sync.ImapReceiptClient
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -34,7 +43,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -109,6 +116,15 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         pendingImport = uri
     }
+    val eReceiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        vm.importEReceiptUri(uri) { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+    var showImapDialog by remember { mutableStateOf(false) }
+    var imapBusy by remember { mutableStateOf(false) }
+    var imapConfig by remember { mutableStateOf(ImapPrefs.load(context)) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         GradientHeader(title = stringResource(R.string.settings), subtitle = stringResource(R.string.settings_subtitle))
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -124,6 +140,25 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow(Icons.Default.Sync, "Coles", stringResource(R.string.coles_desc)) {
                     onConnect(Store.COLES)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingRow(
+                    Icons.Default.Receipt,
+                    stringResource(R.string.ereceipt_import_title),
+                    stringResource(R.string.ereceipt_import_desc),
+                ) {
+                    eReceiptPicker.launch(arrayOf("application/pdf", "message/rfc822", "text/plain", "text/html", "*/*"))
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingRow(
+                    Icons.Default.Email,
+                    stringResource(R.string.imap_title),
+                    if (imapBusy) stringResource(R.string.imap_syncing)
+                    else if (imapConfig.isConfigured) stringResource(R.string.imap_configured_desc, imapConfig.email)
+                    else stringResource(R.string.imap_desc),
+                ) {
+                    imapConfig = ImapPrefs.load(context)
+                    showImapDialog = true
                 }
             }
 
@@ -180,6 +215,142 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
             }
             Box(Modifier.height(8.dp))
         }
+    }
+
+    if (showImapDialog) {
+        var host by remember(imapConfig) { mutableStateOf(imapConfig.host) }
+        var port by remember(imapConfig) { mutableStateOf(imapConfig.port.toString()) }
+        var useSsl by remember(imapConfig) { mutableStateOf(imapConfig.useSsl) }
+        var email by remember(imapConfig) { mutableStateOf(imapConfig.email) }
+        var password by remember(imapConfig) { mutableStateOf(imapConfig.password) }
+        var folder by remember(imapConfig) { mutableStateOf(imapConfig.folder) }
+        var sender by remember(imapConfig) { mutableStateOf(imapConfig.senderFilter) }
+
+        fun currentDraft() = ImapConfig(
+            host = host.trim(),
+            port = port.trim().toIntOrNull() ?: 993,
+            useSsl = useSsl,
+            email = email.trim(),
+            password = password,
+            folder = folder.trim().ifBlank { "INBOX" },
+            senderFilter = sender.trim().ifBlank { "coles" },
+            lastSyncAtMillis = imapConfig.lastSyncAtMillis,
+        )
+
+        AlertDialog(
+            onDismissRequest = { if (!imapBusy) showImapDialog = false },
+            title = { Text(stringResource(R.string.imap_title)) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.imap_outlook_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = { Text(stringResource(R.string.imap_host)) },
+                        placeholder = { Text("imap.gmail.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = port,
+                            onValueChange = { port = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(stringResource(R.string.imap_port)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("SSL", style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.width(4.dp))
+                            Switch(checked = useSsl, onCheckedChange = { useSsl = it })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text(stringResource(R.string.imap_email)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.imap_password)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = folder,
+                            onValueChange = { folder = it },
+                            label = { Text(stringResource(R.string.imap_folder)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = sender,
+                            onValueChange = { sender = it },
+                            label = { Text(stringResource(R.string.imap_sender)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !imapBusy,
+                    onClick = {
+                        val cfg = currentDraft()
+                        ImapPrefs.save(context, cfg)
+                        imapConfig = cfg
+                        if (!cfg.isConfigured) {
+                            Toast.makeText(context, context.getString(R.string.imap_incomplete), Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        imapBusy = true
+                        scope.launch {
+                            val msg = try {
+                                val res = ImapReceiptClient.syncReceipts(cfg, vm.repo)
+                                ImapPrefs.markSynced(context)
+                                imapConfig = ImapPrefs.load(context)
+                                context.getString(R.string.imap_sync_done, res.imported, res.duplicatesSkipped, res.scannedEmails)
+                            } catch (e: Exception) {
+                                context.getString(R.string.imap_sync_failed, e.message ?: "")
+                            }
+                            imapBusy = false
+                            showImapDialog = false
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) { Text(if (imapBusy) stringResource(R.string.imap_syncing) else stringResource(R.string.imap_save_and_sync)) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        enabled = !imapBusy,
+                        onClick = {
+                            val cfg = currentDraft()
+                            ImapPrefs.save(context, cfg)
+                            imapConfig = cfg
+                            showImapDialog = false
+                        },
+                    ) { Text(stringResource(R.string.save)) }
+                    TextButton(
+                        enabled = !imapBusy,
+                        onClick = { showImapDialog = false },
+                    ) { Text(stringResource(R.string.cancel)) }
+                }
+            },
+        )
     }
 
     pendingImport?.let { uri ->
@@ -338,3 +509,4 @@ private fun appVersion(context: Context): String = try {
 } catch (_: Exception) {
     "?"
 }
+

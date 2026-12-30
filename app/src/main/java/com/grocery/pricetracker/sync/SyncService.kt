@@ -57,6 +57,7 @@ class SyncService : Service() {
     private var job: Job? = null
     private var webView: WebView? = null
     private var taskName = TASK_ORDERS
+    private var forceAll = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,6 +69,7 @@ class SyncService : Service() {
         val store = runCatching { Store.valueOf(intent?.getStringExtra(EXTRA_STORE) ?: "") }.getOrNull()
         if (store == null || job?.isActive == true) return START_NOT_STICKY
         taskName = intent?.getStringExtra(EXTRA_TASK) ?: TASK_ORDERS
+        forceAll = intent?.getBooleanExtra(EXTRA_FORCE_ALL, false) == true
         ensureChannel()
         ServiceCompat.startForeground(
             this, NOTIFICATION_ID, notification(store, str(R.string.sync_preparing), ongoing = true),
@@ -97,6 +99,7 @@ class SyncService : Service() {
                     TASK_PHOTOS, TASK_PRICES -> Store.COLES
                     else -> store
                 },
+                urlOverride = if (taskName == TASK_PRICES) PUBLIC_COLES_URL else null,
             )
             when (taskName) {
                 TASK_PHOTOS -> {
@@ -219,15 +222,19 @@ class SyncService : Service() {
         onlineBlocked: Boolean = false,
     ): SyncStatus {
         val watches = repo.enabledWatches()
+        val weekStart = com.grocery.pricetracker.radar.RadarScheduler.currentWeekStart()
         if (watches.isEmpty()) {
-            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this)
+            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this, weekStart)
             return SyncStatus(Store.COLES, false, str(R.string.radar_done_none), 0)
         }
+        val alreadyCaptured = if (forceAll) emptySet() else repo.capturedColesWatchIdsForWeek(weekStart)
         val dealLines = ArrayList<String>()
         val result = if (session != null && !onlineBlocked) {
             ColesPriceSync(session).capture(
                 repo = repo,
                 watches = watches,
+                alreadyCapturedIds = alreadyCaptured,
+                forceRefreshAll = forceAll,
                 progress = { index, total, note ->
                     val message = if (note.isBlank()) {
                         str(R.string.radar_progress, index, total)
@@ -239,9 +246,10 @@ class SyncService : Service() {
                 isDeal = { watch -> dealReason(repo, watch)?.also { dealLines += "${repo.getProduct(watch.productId)?.name}: $it" } },
             )
         } else {
+            val pendingColes = watches.count { it.store == Store.COLES && it.id !in alreadyCaptured }
             var shelf = 0
             for (watch in watches) {
-                if (repo.snapshotFromShelf(watch)) {
+                if (watch.id !in alreadyCaptured && repo.snapshotFromShelf(watch)) {
                     shelf++
                     dealReason(repo, watch)?.let { reason ->
                         val name = repo.getProduct(watch.productId)?.name ?: return@let
@@ -249,34 +257,90 @@ class SyncService : Service() {
                     }
                 }
             }
-            ColesPriceSync.Result(0, shelf, watches.size - shelf, emptyList())
+            ColesPriceSync.Result(
+                captured = 0,
+                shelfFallback = shelf,
+                alreadySynced = alreadyCaptured.size,
+                pendingCount = pendingColes,
+                skipped = (watches.size - shelf - alreadyCaptured.size).coerceAtLeast(0),
+                blocked = true,
+                errorMessage = "blocked",
+                deals = emptyList(),
+            )
         }
-        com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this)
-        com.grocery.pricetracker.radar.RadarNotify.postDeals(this, dealLines.distinct())
-        val total = result.captured + result.shelfFallback
+
+        val totalCaptured = result.captured + result.shelfFallback
+        if (dealLines.isNotEmpty()) {
+            com.grocery.pricetracker.radar.RadarNotify.postDeals(this, dealLines)
+        }
+
+        val incomplete = result.pendingCount > 0 || result.blocked || result.errorMessage != null
+        if (!incomplete) {
+            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this, weekStart)
+        } else {
+            if (result.captured > 0) {
+                com.grocery.pricetracker.radar.RadarScheduler.markPartialSuccess(this, weekStart)
+            }
+            val decision = com.grocery.pricetracker.domain.RadarRetryPolicy.nextRetry(
+                currentWeekStart = weekStart,
+                state = com.grocery.pricetracker.radar.RadarScheduler.retryState(this),
+                pendingCount = result.pendingCount.coerceAtLeast(1),
+            )
+            if (decision.shouldSchedule) {
+                com.grocery.pricetracker.radar.RadarScheduler.scheduleRetry(
+                    context = this,
+                    delayMillis = decision.delayMillis,
+                    nextRetryCount = decision.nextRetryCount,
+                    weekStart = weekStart,
+                    error = result.errorMessage ?: "blocked",
+                )
+            } else {
+                com.grocery.pricetracker.radar.RadarScheduler.recordAttempt(
+                    context = this,
+                    weekStart = weekStart,
+                    error = result.errorMessage ?: "blocked",
+                )
+            }
+        }
+
         val message = when {
-            onlineBlocked && total > 0 -> str(R.string.radar_done_shelf, total)
-            onlineBlocked -> str(R.string.radar_blocked_shelf)
-            total > 0 -> str(R.string.radar_done, result.captured, result.shelfFallback)
+            result.blocked && result.pendingCount > 0 ->
+                str(R.string.radar_partial_retry, result.captured + result.alreadySynced, result.pendingCount)
+            result.errorMessage != null && result.pendingCount > 0 ->
+                str(R.string.radar_partial_retry, result.captured + result.alreadySynced, result.pendingCount)
+            totalCaptured > 0 -> str(R.string.radar_done, result.captured, result.shelfFallback)
+            result.alreadySynced > 0 -> str(R.string.radar_already_synced, result.alreadySynced)
             else -> str(R.string.radar_done_none)
         }
-        return SyncStatus(Store.COLES, false, message, total, failed = onlineBlocked && total == 0)
+        return SyncStatus(
+            Store.COLES,
+            false,
+            message,
+            totalCaptured,
+            failed = incomplete && totalCaptured == 0 && result.alreadySynced == 0,
+        )
     }
 
     private suspend fun dealReason(
         repo: com.grocery.pricetracker.data.Repository,
         watch: com.grocery.pricetracker.data.WatchItem,
     ): String? {
+        val product = repo.getProduct(watch.productId)
+        val isKg = product?.unitType == com.grocery.pricetracker.model.UnitType.KG
         val snaps = repo.snapshotsForWatch(watch.id)
         val observations = snaps.map {
+            val basis = if (isKg) com.grocery.pricetracker.domain.UnitBasis.PER_KG else com.grocery.pricetracker.domain.UnitBasis.EACH
+            val trackedCents = if (isKg && it.unitBasis == com.grocery.pricetracker.domain.UnitBasis.PER_KG.name) {
+                it.unitPriceCents
+            } else {
+                it.priceCents
+            }
             com.grocery.pricetracker.domain.PriceObservation(
                 weekStart = it.weekStart,
                 priceCents = it.priceCents,
                 wasPriceCents = it.wasPriceCents,
-                unitPriceCents = it.unitPriceCents,
-                unitBasis = runCatching {
-                    com.grocery.pricetracker.domain.UnitBasis.valueOf(it.unitBasis)
-                }.getOrDefault(com.grocery.pricetracker.domain.UnitBasis.EACH),
+                unitPriceCents = trackedCents,
+                unitBasis = basis,
                 promoLabel = it.promoLabel,
             )
         }
@@ -293,7 +357,7 @@ class SyncService : Service() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun openSite(store: Store): WebSession {
+    private suspend fun openSite(store: Store, urlOverride: String? = null): WebSession {
         val view = WebView(this)
         webView = view
         val width = resources.displayMetrics.widthPixels.coerceAtLeast(1080)
@@ -312,13 +376,16 @@ class SyncService : Service() {
                 loaded.complete(Unit)
             }
         }
-        view.loadUrl(startUrl(store))
+        view.loadUrl(urlOverride ?: startUrl(store))
         withTimeout(60_000) { loaded.await() }
         delay(3000)
         // The site may first show a bot check instead of the real page; wait for it to pass.
         repeat(10) {
             val state = runCatching { session.eval(PAGE_STATE, 10_000) }.getOrDefault("error")
-            if (state == "ok") return session
+            if (state == "ok") {
+                WebSession.flushCookies()
+                return session
+            }
             update(SyncStatus(store, true, str(R.string.sync_waiting, state)))
             delay(3000)
         }
@@ -385,6 +452,8 @@ class SyncService : Service() {
         private const val NOTIFICATION_ID = 42
         private const val EXTRA_STORE = "store"
         private const val EXTRA_TASK = "task"
+        private const val EXTRA_FORCE_ALL = "force_all"
+        private const val PUBLIC_COLES_URL = "https://www.coles.com.au/"
         private const val ACTION_CANCEL = "cancel"
         const val TASK_ORDERS = "orders"
         const val TASK_PHOTOS = "photos"
@@ -427,13 +496,14 @@ class SyncService : Service() {
             )
         }
 
-        /** Captures weekly catalogue prices for the half-price radar. */
-        fun startPrices(context: Context) {
+        /** Captures weekly catalogue prices for the half-price radar (no Coles login required). */
+        fun startPrices(context: Context, forceRefreshAll: Boolean = false) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, SyncService::class.java)
                     .putExtra(EXTRA_STORE, Store.COLES.name)
-                    .putExtra(EXTRA_TASK, TASK_PRICES),
+                    .putExtra(EXTRA_TASK, TASK_PRICES)
+                    .putExtra(EXTRA_FORCE_ALL, forceRefreshAll),
             )
         }
 
@@ -442,3 +512,5 @@ class SyncService : Service() {
         }
     }
 }
+
+

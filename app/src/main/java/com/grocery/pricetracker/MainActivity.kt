@@ -150,13 +150,28 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShare(intent: Intent?) {
         intent ?: return
-        val uris: List<Uri> = when (intent.action) {
-            Intent.ACTION_SEND ->
-                listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
-            Intent.ACTION_SEND_MULTIPLE ->
-                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-            else -> emptyList()
+        val type = intent.type.orEmpty().lowercase()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (type.startsWith("image/") && uri != null) {
+                    vm.startImport(listOf(uri), external = true)
+                } else if (uri != null) {
+                    vm.importEReceiptUri(uri, type) { msg ->
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                } else if (!sharedText.isNullOrBlank()) {
+                    vm.importEReceiptText(sharedText) { msg ->
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                if (uris.isNotEmpty()) vm.startImport(uris, external = true)
+            }
         }
-        if (uris.isNotEmpty()) vm.startImport(uris, external = true)
     }
 }
+

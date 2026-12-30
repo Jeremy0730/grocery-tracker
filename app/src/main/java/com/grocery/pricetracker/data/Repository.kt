@@ -38,6 +38,13 @@ data class BarcodeLookup(
     val shelf: ShelfCheck?,
 )
 
+
+sealed interface ImportReceiptResult {
+    data class Imported(val purchaseId: Long, val itemCount: Int) : ImportReceiptResult
+    data class Duplicate(val kind: com.grocery.pricetracker.domain.OrderDedup.MatchKind, val existingId: Long?) : ImportReceiptResult
+    data object Empty : ImportReceiptResult
+}
+
 class Repository(private val db: AppDatabase) {
     private val dao = db.trackerDao()
 
@@ -293,18 +300,108 @@ class Repository(private val db: AppDatabase) {
         date: LocalDate,
         lines: List<SavedLine>,
         storeName: String? = null,
-    ): Boolean {
-        if (lines.isEmpty()) return false
+    ): Boolean = importReceipt(
+        store = store,
+        externalId = externalId,
+        date = date,
+        timeMinutes = null,
+        lines = lines,
+        storeName = storeName,
+    ) is ImportReceiptResult.Imported
+
+    /**
+     * Saves a receipt from any source (WebView sync, e-receipt email/PDF/text, or IMAP) using
+     * two-layer deduplication: Layer 1 normalized externalId, Layer 2 content fingerprint.
+     */
+    suspend fun importReceipt(
+        store: Store,
+        externalId: String?,
+        date: LocalDate,
+        timeMinutes: Int? = null,
+        lines: List<SavedLine>,
+        storeName: String? = null,
+    ): ImportReceiptResult {
+        if (lines.isEmpty()) return ImportReceiptResult.Empty
+        val normalizedId = com.grocery.pricetracker.domain.OrderDedup.normalizeExternalId(store, externalId)
+            ?: externalId?.trim()?.ifEmpty { null }
         val total = lines.sumOf { it.lineTotalCents }
         val name = storeName?.trim()?.ifEmpty { null }
-        val duplicate = dao.findUnsyncedPurchase(store, date.toEpochDay(), total)
-        if (duplicate != null) {
-            dao.setExternalId(duplicate, externalId)
-            if (name != null) dao.setStoreName(externalId, name)
-            return false
+
+        val candidate = com.grocery.pricetracker.domain.OrderDedup.OrderCandidate(
+            store = store,
+            externalId = normalizedId,
+            date = date,
+            timeMinutes = timeMinutes,
+            totalCents = total,
+            lines = lines.map {
+                com.grocery.pricetracker.domain.OrderDedup.LineFingerprint(
+                    rawName = it.name,
+                    lineTotalCents = it.lineTotalCents,
+                    quantity = it.quantity,
+                )
+            },
+        )
+
+        val nearbyPurchases = dao.purchasesForStoreInRange(
+            store = store,
+            fromDay = date.toEpochDay() - 1L,
+            toDay = date.toEpochDay() + 1L,
+        )
+        val byId = normalizedId?.let { dao.findPurchaseByExternalId(it) }
+        val allCandidates = LinkedHashMap<Long, Purchase>()
+        byId?.let { allCandidates[it.id] = it }
+        nearbyPurchases.forEach { allCandidates[it.id] = it }
+
+        val existingOrders = allCandidates.values.map { p ->
+            val pLines = dao.linesForPurchase(p.id)
+            com.grocery.pricetracker.domain.OrderDedup.ExistingOrder(
+                purchaseId = p.id,
+                store = p.store,
+                externalId = p.externalId,
+                date = LocalDate.ofEpochDay(p.purchasedAt),
+                timeMinutes = null,
+                totalCents = pLines.sumOf { it.lineTotalCents },
+                lines = pLines.map {
+                    com.grocery.pricetracker.domain.OrderDedup.LineFingerprint(
+                        rawName = it.rawName,
+                        lineTotalCents = it.lineTotalCents,
+                        quantity = it.quantity,
+                    )
+                },
+            )
         }
-        savePurchase(store, date, emptyList(), lines, externalId, name)
-        return true
+
+        val match = com.grocery.pricetracker.domain.OrderDedup.findDuplicate(
+            candidate = candidate,
+            existingOrders = existingOrders,
+            ignoredExternalIds = dao.ignoredIds().toSet(),
+        )
+        if (match.isDuplicate) {
+            val ex = match.existing
+            if (ex != null) {
+                if (ex.externalId.isNullOrBlank() && normalizedId != null) {
+                    dao.setExternalId(ex.purchaseId, normalizedId)
+                }
+                if (name != null) {
+                    dao.setStoreNameById(ex.purchaseId, name)
+                }
+            }
+            return ImportReceiptResult.Duplicate(match.kind, ex?.purchaseId)
+        }
+
+        // Legacy fallback: match unsynced screenshot purchase by exact store + day + total
+        val unsynced = dao.findUnsyncedPurchase(store, date.toEpochDay(), total)
+        if (unsynced != null) {
+            if (normalizedId != null) dao.setExternalId(unsynced, normalizedId)
+            if (name != null) dao.setStoreNameById(unsynced, name)
+            return ImportReceiptResult.Duplicate(
+                com.grocery.pricetracker.domain.OrderDedup.MatchKind.CONTENT_FINGERPRINT,
+                unsynced,
+            )
+        }
+
+        val id = savePurchase(store, date, emptyList(), lines, normalizedId, name)
+        return ImportReceiptResult.Imported(id, lines.size)
     }
 
     /** Writes the branch onto an order that was imported earlier. No row yet means nothing to update. */
@@ -498,19 +595,19 @@ class Repository(private val db: AppDatabase) {
         val shelf = dao.latestShelf(watch.productId) ?: return false
         if (shelf.store != null && shelf.store != watch.store) return false
         val product = dao.getProduct(watch.productId) ?: return false
-        val normalised = com.grocery.pricetracker.domain.UnitPrice.normalise(
-            shelf.priceCents,
-            sizeText = product.name,
-            unitType = shelf.unitType,
-        )
+        val basis = if (product.unitType == UnitType.KG || shelf.unitType == UnitType.KG) {
+            com.grocery.pricetracker.domain.UnitBasis.PER_KG
+        } else {
+            com.grocery.pricetracker.domain.UnitBasis.EACH
+        }
         recordSnapshot(
             watchId = watch.id,
             productId = watch.productId,
             store = watch.store,
             priceCents = shelf.priceCents,
             wasPriceCents = null,
-            unitPriceCents = normalised.cents,
-            unitBasis = normalised.basis.name,
+            unitPriceCents = shelf.priceCents,
+            unitBasis = basis.name,
             promoLabel = null,
             source = SOURCE_SHELF,
             capturedAt = shelf.checkedAt,
@@ -548,9 +645,27 @@ class Repository(private val db: AppDatabase) {
         return data.products.size
     }
 
+
+    /** Watch IDs that already have an online Coles catalogue snapshot for [weekStart]. */
+    suspend fun capturedColesWatchIdsForWeek(weekStart: Long): Set<Long> =
+        dao.snapshotsForWeek(weekStart)
+            .asSequence()
+            .filter { it.source == SOURCE_COLES }
+            .map { it.watchId }
+            .toSet()
+
+    /** Watch IDs that have any snapshot (online or shelf fallback) for [weekStart]. */
+    suspend fun syncedWatchIdsForWeek(weekStart: Long): Set<Long> =
+        dao.snapshotsForWeek(weekStart)
+            .asSequence()
+            .map { it.watchId }
+            .toSet()
+
     companion object {
         const val SOURCE_COLES = "coles_catalogue"
         const val SOURCE_SHELF = "shelf_check"
         const val SOURCE_MANUAL = "manual"
     }
 }
+
+

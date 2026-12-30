@@ -59,7 +59,11 @@ import com.grocery.pricetracker.domain.PriceObservation
 import com.grocery.pricetracker.domain.UnitBasis
 import com.grocery.pricetracker.domain.UnitPrice
 import com.grocery.pricetracker.model.Store
+import androidx.compose.material3.OutlinedButton
+import com.grocery.pricetracker.radar.RadarScheduler
 import com.grocery.pricetracker.sync.SyncService
+import java.time.Instant
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,18 +75,31 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
     val running = status?.running == true && status?.task == SyncService.TASK_PRICES
     var editingTarget by remember { mutableStateOf<WatchItemRow?>(null) }
     var verdicts by remember { mutableStateOf<Map<Long, DealVerdict>>(emptyMap()) }
+    var syncedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var retryState by remember { mutableStateOf(RadarScheduler.retryState(context)) }
+    var pendingForceAll by remember { mutableStateOf(false) }
 
-    LaunchedEffect(watchlist) {
+    LaunchedEffect(watchlist, status) {
+        val weekStart = RadarScheduler.currentWeekStart()
+        syncedIds = vm.repo.syncedWatchIdsForWeek(weekStart)
+        retryState = RadarScheduler.retryState(context)
         val map = LinkedHashMap<Long, DealVerdict>()
         for (row in watchlist) {
+            val isKg = row.unitType == com.grocery.pricetracker.model.UnitType.KG
             val snaps = vm.repo.snapshotsForWatch(row.id)
             val observations = snaps.map {
+                val basis = if (isKg) UnitBasis.PER_KG else UnitBasis.EACH
+                val trackedCents = if (isKg && it.unitBasis == UnitBasis.PER_KG.name) {
+                    it.unitPriceCents
+                } else {
+                    it.priceCents
+                }
                 PriceObservation(
                     weekStart = it.weekStart,
                     priceCents = it.priceCents,
                     wasPriceCents = it.wasPriceCents,
-                    unitPriceCents = it.unitPriceCents,
-                    unitBasis = runCatching { UnitBasis.valueOf(it.unitBasis) }.getOrDefault(UnitBasis.EACH),
+                    unitPriceCents = trackedCents,
+                    unitBasis = basis,
                     promoLabel = it.promoLabel,
                 )
             }
@@ -92,13 +109,18 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
     }
 
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        SyncService.startPrices(context)
+        SyncService.startPrices(context, forceRefreshAll = pendingForceAll)
     }
-    fun refreshNow() {
+    fun startSync(forceAll: Boolean) {
         if (running) return
+        pendingForceAll = forceAll
         if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else SyncService.startPrices(context)
+        else SyncService.startPrices(context, forceRefreshAll = forceAll)
     }
+
+    val enabledWatches = watchlist.filter { it.enabled }
+    val syncedThisWeek = enabledWatches.count { it.id in syncedIds }
+    val pendingThisWeek = (enabledWatches.size - syncedThisWeek).coerceAtLeast(0)
 
     val dealCount = verdicts.values.count {
         it.state == DealState.RECORD_LOW || it.state == DealState.HALF_PRICE || it.state == DealState.BELOW_TARGET
@@ -113,7 +135,7 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
                 title = stringResource(R.string.radar_title),
                 subtitle = stringResource(R.string.radar_subtitle),
                 actions = {
-                    IconButton(onClick = { refreshNow() }, enabled = !running) {
+                    IconButton(onClick = { startSync(forceAll = pendingThisWeek == 0) }, enabled = !running) {
                         Icon(Icons.Default.Refresh, stringResource(R.string.radar_refresh), tint = androidx.compose.ui.graphics.Color.White)
                     }
                 },
@@ -141,6 +163,72 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                }
+            }
+        }
+
+        if (enabledWatches.isNotEmpty()) {
+            item {
+                val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+                val dateTimeFmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm") }
+                val lastSyncedText = retryState.lastSuccessAtMillis
+                    .takeIf { it > 0L }
+                    ?.let { Instant.ofEpochMilli(it).atZone(RadarScheduler.ZONE).format(dateTimeFmt) }
+                val nextRetryText = retryState.nextRetryAtMillis
+                    .takeIf { it > System.currentTimeMillis() }
+                    ?.let { Instant.ofEpochMilli(it).atZone(RadarScheduler.ZONE).format(timeFmt) }
+                Card(
+                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.radar_week_progress, syncedThisWeek, enabledWatches.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (lastSyncedText != null) {
+                                Text(
+                                    stringResource(R.string.radar_last_sync, lastSyncedText),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (pendingThisWeek > 0) {
+                            val pendingNote = if (nextRetryText != null) {
+                                stringResource(R.string.radar_pending_with_retry, pendingThisWeek, nextRetryText)
+                            } else {
+                                stringResource(R.string.radar_pending_only, pendingThisWeek)
+                            }
+                            Text(
+                                pendingNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (pendingThisWeek > 0) {
+                                OutlinedButton(
+                                    onClick = { startSync(forceAll = false) },
+                                    enabled = !running,
+                                ) {
+                                    Text(stringResource(R.string.radar_retry_pending))
+                                }
+                            }
+                            TextButton(
+                                onClick = { startSync(forceAll = true) },
+                                enabled = !running,
+                            ) {
+                                Text(stringResource(R.string.radar_refresh_all))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -268,12 +356,30 @@ private fun RadarWatchCard(
                 val unit = verdict.currentUnitCents
                 val basis = verdict.currentBasis
                 if (unit != null && basis != null) {
-                    Text(
-                        UnitPrice.format(unit, basis),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                    val priceLabel = if (basis == UnitBasis.PER_KG) {
+                        UnitPrice.format(unit, basis)
+                    } else {
+                        Money.format(unit)
+                    }
+                    val was = verdict.currentWasCents?.takeIf { it > unit }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 4.dp),
-                    )
+                    ) {
+                        Text(
+                            priceLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (was != null) {
+                            Text(
+                                stringResource(R.string.radar_was_price, Money.format(was)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
                 val stats = verdict.stats
                 val parts = buildList {
@@ -344,3 +450,5 @@ fun DealBadge(state: DealState) {
         fontWeight = FontWeight.SemiBold,
     )
 }
+
+
