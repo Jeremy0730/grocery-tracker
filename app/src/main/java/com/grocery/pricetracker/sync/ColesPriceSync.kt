@@ -5,6 +5,7 @@ import com.grocery.pricetracker.R
 import com.grocery.pricetracker.data.Repository
 import com.grocery.pricetracker.data.WatchItem
 import com.grocery.pricetracker.domain.CatalogueHit
+import com.grocery.pricetracker.domain.CataloguePricing
 import com.grocery.pricetracker.domain.ColesCatalogue
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.RadarRetryPolicy
@@ -92,10 +93,19 @@ class ColesPriceSync(private val webSession: WebSession?) {
             var itemError: String? = null
             try {
                 val queries = ColesMatch.searchQueries(product.name)
+                var pinnedId = watch.catalogueId
                 for ((qi, q) in queries.withIndex()) {
                     if (qi > 0) politePause(2_000, 1_500)
-                    found = searchWithRetry(q, if (qi == 0) watch.catalogueId else null)
+                    found = searchWithRetry(q, if (qi == 0) pinnedId else null)
                     hit = pickHit(product.name, watch, found.hits)
+                    // If a previously pinned /product/<id> no longer passes matching, clear the stale pin and run a real search.
+                    if (qi == 0 && !pinnedId.isNullOrBlank() && hit == null && found.hits.size == 1) {
+                        Log.i(TAG, "clearing stale pinned catalogueId=$pinnedId for ${product.name}")
+                        repo.setWatchCatalogue(watch.id, null, null)
+                        pinnedId = null
+                        found = searchWithRetry(q, null)
+                        hit = pickHit(product.name, watch.copy(catalogueId = null), found.hits)
+                    }
                     Log.i(TAG, "search q='$q' hits=${found.hits.size} matched=${hit?.id}:${hit?.name} (${hit?.size}) price=${hit?.priceCents}")
                     if (hit?.priceCents != null) break
                 }
@@ -157,25 +167,23 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 continue
             }
 
-            if (watch.catalogueId.isNullOrBlank()) {
-                repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
+            val tracked = CataloguePricing.resolve(hit, product.unitType)
+            if (tracked == null) {
+                skipped++
+                processed++
+                continue
             }
-            val (trackedCents, trackedBasis) = if (product.unitType == UnitType.KG) {
-                val perKg = hit.unitPriceCents?.takeIf {
-                    hit.unitMeasure?.lowercase()?.replace(" ", "") in setOf("1kg", "kg")
-                } ?: hit.priceCents
-                perKg to UnitBasis.PER_KG
-            } else {
-                hit.priceCents to UnitBasis.EACH
+            if (watch.catalogueId != hit.id.toString()) {
+                repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
             }
             repo.recordSnapshot(
                 watchId = watch.id,
                 productId = watch.productId,
                 store = Store.COLES,
-                priceCents = hit.priceCents,
-                wasPriceCents = hit.wasPriceCents,
-                unitPriceCents = trackedCents,
-                unitBasis = trackedBasis.name,
+                priceCents = tracked.priceCents,
+                wasPriceCents = tracked.wasPriceCents,
+                unitPriceCents = tracked.priceCents,
+                unitBasis = tracked.basis.name,
                 promoLabel = hit.promoLabel,
                 source = Repository.SOURCE_COLES,
             )
@@ -203,7 +211,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
     private fun pickHit(productName: String, watch: WatchItem, hits: List<CatalogueHit>): CatalogueHit? {
         val pinned = watch.catalogueId?.toIntOrNull()
         if (pinned != null) {
-            hits.firstOrNull { it.id == pinned }?.let { return it }
+            hits.firstOrNull { it.id == pinned && ColesMatch.isAcceptable(productName, it) }?.let { return it }
         }
         return ColesMatch.best(productName, hits)
     }

@@ -5,6 +5,7 @@ import com.grocery.pricetracker.R
 import com.grocery.pricetracker.data.Repository
 import com.grocery.pricetracker.data.WatchItem
 import com.grocery.pricetracker.domain.CatalogueHit
+import com.grocery.pricetracker.domain.CataloguePricing
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.RadarRetryPolicy
 import com.grocery.pricetracker.domain.UnitBasis
@@ -136,25 +137,23 @@ class WoolworthsPriceSync(private val webSession: WebSession?) {
                 continue
             }
 
-            if (watch.catalogueId.isNullOrBlank()) {
-                repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
+            val tracked = CataloguePricing.resolve(hit, product.unitType)
+            if (tracked == null) {
+                skipped++
+                processed++
+                continue
             }
-            val (trackedCents, trackedBasis) = if (product.unitType == UnitType.KG) {
-                val perKg = hit.unitPriceCents?.takeIf {
-                    hit.unitMeasure?.lowercase()?.replace(" ", "") in setOf("1kg", "kg")
-                } ?: hit.priceCents
-                perKg to UnitBasis.PER_KG
-            } else {
-                hit.priceCents to UnitBasis.EACH
+            if (watch.catalogueId != hit.id.toString()) {
+                repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
             }
             repo.recordSnapshot(
                 watchId = watch.id,
                 productId = watch.productId,
                 store = Store.WOOLWORTHS,
-                priceCents = hit.priceCents,
-                wasPriceCents = hit.wasPriceCents,
-                unitPriceCents = trackedCents,
-                unitBasis = trackedBasis.name,
+                priceCents = tracked.priceCents,
+                wasPriceCents = tracked.wasPriceCents,
+                unitPriceCents = tracked.priceCents,
+                unitBasis = tracked.basis.name,
                 promoLabel = hit.promoLabel,
                 source = Repository.SOURCE_WOOLWORTHS,
             )
@@ -181,7 +180,7 @@ class WoolworthsPriceSync(private val webSession: WebSession?) {
     private fun pickHit(productName: String, watch: WatchItem, hits: List<CatalogueHit>): CatalogueHit? {
         val pinned = watch.catalogueId?.toIntOrNull()
         if (pinned != null) {
-            hits.firstOrNull { it.id == pinned }?.let { return it }
+            hits.firstOrNull { it.id == pinned && ColesMatch.isAcceptable(productName, it) }?.let { return it }
         }
         return ColesMatch.best(productName, hits)
     }

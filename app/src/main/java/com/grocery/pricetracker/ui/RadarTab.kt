@@ -54,6 +54,7 @@ import com.grocery.pricetracker.data.WatchItemRow
 import com.grocery.pricetracker.domain.DealState
 import com.grocery.pricetracker.domain.DealVerdict
 import com.grocery.pricetracker.domain.HalfPriceCycle
+import com.grocery.pricetracker.domain.CataloguePricing
 import com.grocery.pricetracker.domain.Money
 import com.grocery.pricetracker.domain.PriceObservation
 import com.grocery.pricetracker.domain.UnitBasis
@@ -87,22 +88,7 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
         for (row in watchlist) {
             val isKg = row.unitType == com.grocery.pricetracker.model.UnitType.KG
             val snaps = vm.repo.snapshotsForWatch(row.id)
-            val observations = snaps.map {
-                val basis = if (isKg) UnitBasis.PER_KG else UnitBasis.EACH
-                val trackedCents = if (isKg && it.unitBasis == UnitBasis.PER_KG.name) {
-                    it.unitPriceCents
-                } else {
-                    it.priceCents
-                }
-                PriceObservation(
-                    weekStart = it.weekStart,
-                    priceCents = it.priceCents,
-                    wasPriceCents = it.wasPriceCents,
-                    unitPriceCents = trackedCents,
-                    unitBasis = basis,
-                    promoLabel = it.promoLabel,
-                )
-            }
+            val observations = CataloguePricing.observationsFor(snaps, isKg)
             map[row.id] = HalfPriceCycle.analyse(observations, targetUnitCents = row.targetUnitPriceCents)
         }
         verdicts = map
@@ -374,17 +360,14 @@ private fun RadarWatchCard(
                 }
             }
 
+            val displayBasis = verdict?.currentBasis ?: if (row.unitType == com.grocery.pricetracker.model.UnitType.KG) UnitBasis.PER_KG else UnitBasis.EACH
             if (verdict != null) {
                 Spacer(Modifier.height(10.dp))
                 DealBadge(verdict.state)
                 val unit = verdict.currentUnitCents
                 val basis = verdict.currentBasis
-                if (unit != null && basis != null) {
-                    val priceLabel = if (basis == UnitBasis.PER_KG) {
-                        UnitPrice.format(unit, basis)
-                    } else {
-                        Money.format(unit)
-                    }
+                if (unit != null) {
+                    val priceLabel = CataloguePricing.format(unit, displayBasis)
                     val was = verdict.currentWasCents?.takeIf { it > unit }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -398,7 +381,7 @@ private fun RadarWatchCard(
                         )
                         if (was != null) {
                             Text(
-                                stringResource(R.string.radar_was_price, Money.format(was)),
+                                stringResource(R.string.radar_was_price, CataloguePricing.format(was, displayBasis)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -408,7 +391,7 @@ private fun RadarWatchCard(
                 val stats = verdict.stats
                 val parts = buildList {
                     stats.historicalLowUnitCents?.let {
-                        add(stringResource(R.string.radar_stat_low, Money.format(it)))
+                        add(stringResource(R.string.radar_stat_low, CataloguePricing.format(it, displayBasis)))
                     }
                     stats.medianIntervalDays?.let {
                         add(stringResource(R.string.radar_stat_cycle, it.toString()))
@@ -439,7 +422,7 @@ private fun RadarWatchCard(
                     label = {
                         Text(
                             if (target != null) {
-                                stringResource(R.string.radar_target_value, Money.format(target))
+                                stringResource(R.string.radar_target_value, CataloguePricing.format(target, displayBasis))
                             } else {
                                 stringResource(R.string.radar_set_target)
                             },

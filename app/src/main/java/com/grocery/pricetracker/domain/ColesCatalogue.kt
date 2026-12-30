@@ -83,6 +83,11 @@ object ColesCatalogue {
      * Pulls current / was / unit prices and a short promo label from Coles' `pricing` object.
      * Amounts in the JSON are dollars; we store cents.
      */
+    private val comparableRe = Regex(
+        """\$\s*(\d+(?:\.\d+)?)\s*(?:/|per)\s*(\d*\s*(?:kg|g|ml|l|ea|each))""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun pricingFields(pricing: JSONObject?): PricingFields {
         if (pricing == null) return PricingFields()
         val now = moneyToCents(pricing.opt("now"))
@@ -91,11 +96,26 @@ object ColesCatalogue {
             ?: moneyToCents(pricing.opt("wasPrice")))
             ?.takeIf { it > 0L && (now == null || it > now) }
         val unit = pricing.optJSONObject("unit")
+        val isWeighted = unit?.optBoolean("isWeighted") == true
+        val comparableText = pricing.optString("comparable").trim()
+        val compMatch = comparableRe.find(comparableText)
+        val compCents = compMatch?.groupValues?.get(1)?.let { moneyToCents(it) }
+        val compMeasure = compMatch?.groupValues?.get(2)?.lowercase()?.replace(" ", "")
+
         val unitCents = moneyToCents(unit?.opt("price"))
             ?: moneyToCents(pricing.opt("unitPrice"))
-        val measure = unitMeasureOf(unit)
-            ?: pricing.optString("unitPriceDescription").ifBlank { null }
-            ?: pricing.optString("comparable").ifBlank { null }
+            ?: compCents
+        val rawMeasure = unitMeasureOf(unit)
+        val rawNorm = rawMeasure?.lowercase()?.replace(" ", "")
+        // Coles weighted produce JSON often reports ofMeasureQuantity=1, ofMeasureUnits="g"
+        // even when unit.price is per 1kg and comparable is "$4.00/ 1kg".
+        val measure = when {
+            compMeasure != null && (rawNorm == null || rawNorm == "1g" || isWeighted) -> compMeasure
+            isWeighted && (rawNorm == null || rawNorm == "1g") -> "1kg"
+            rawMeasure != null -> rawMeasure
+            else -> pricing.optString("unitPriceDescription").ifBlank { null }
+                ?: comparableText.ifBlank { null }
+        }
         val promo = sequenceOf(
             pricing.optString("offerDescription"),
             pricing.optString("specialType"),

@@ -28,7 +28,8 @@ data class CatalogueHit(
 object ColesMatch {
     private val stop = setOf(
         "the", "a", "an", "of", "with", "and", "or", "for", "per", "kg", "each",
-        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx", "coles", "woolworths", "woolies",
+        "pack", "packs", "loose", "prepacked", "pk", "ea", "no", "added", "approx",
+        "coles", "woolworths", "woolies", "australian", "fresh", "medium", "large", "small",
     )
     private val flavours = setOf(
         "passionfruit", "strawberry", "mango", "vanilla", "chocolate", "choc",
@@ -57,7 +58,7 @@ object ColesMatch {
     fun searchQueries(productName: String): List<String> {
         val cleaned = productName
             .replace(Regex("""(?i)\b\d+\s*(?:each|ea)\b"""), " ")
-            .replace(Regex("""(?i)\b(?:loose|per\s*kg|approx\.?)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:loose|prepacked|per\s*kg|approx\.?)\b"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
             .ifBlank { productName.trim() }
@@ -77,6 +78,9 @@ object ColesMatch {
             if (value >= 0.55) value to item else null
         }.maxByOrNull { it.first }?.second
     }
+
+    /** True when [item] is a credible match for [query] (used to re-verify pinned catalogue IDs). */
+    fun isAcceptable(query: String, item: CatalogueHit): Boolean = score(query, item, 0) >= 0.55
 
     fun imageUrl(uri: String): String {
         val raw = uri.trim()
@@ -155,6 +159,11 @@ object ColesMatch {
 
     private fun score(query: String, product: CatalogueHit, rank: Int): Double {
         val blob = listOf(product.brand, product.name, product.size, product.description).joinToString(" ")
+        val qSquashed = squash(query)
+        val queryWantsKg = "per kg" in qSquashed
+        val qMeasures = if (queryWantsKg) emptyList() else measures(query)
+        // A fixed-pack product with an explicit size (e.g. 350g) must not match a loose weighted item.
+        if (!queryWantsKg && qMeasures.isNotEmpty() && product.weighted) return 0.0
         if (sizeConflict(query, blob)) return 0.0
         val qFlav = flavoursOf(query)
         val pFlav = flavoursOf(blob)
@@ -166,13 +175,31 @@ object ColesMatch {
         if (shared.size < minOf(2, qTokens.size)) return 0.0
         var overlap = shared.size.toDouble() / qTokens.size
         if (qFlav.isNotEmpty() && qFlav.none { it in pFlav }) overlap -= 0.35
-        val qMeasures = if ("per kg" in squash(query)) emptyList() else measures(query)
-        if (qMeasures.any { (unit, value) -> measures(blob).any { it.first == unit && close(value, it.second) } }) {
-            overlap += 0.12
+
+        // Precision penalty: reject unrelated compound products (e.g. "Asian Style Stir Fry with Bean Shoots")
+        // when the query is a simple product ("Bean Shoots").
+        val titleTokens = tokens(product.name)
+        val extraTitle = (titleTokens - qTokens).size
+        if (extraTitle >= 2) {
+            overlap -= minOf(0.75, (extraTitle - 1) * 0.13)
         }
+
+        val pMeasures = measures(blob)
+        if (qMeasures.any { (unit, value) -> pMeasures.any { it.first == unit && close(value, it.second) } }) {
+            overlap += 0.12
+        } else if (qMeasures.isNotEmpty() && pMeasures.isEmpty()) {
+            overlap -= 0.10
+        }
+
         val squashed = squash(blob)
-        if ("per kg" in squash(query) && (product.weighted || "per kg" in squashed || "approx" in squashed)) {
-            overlap += 0.08
+        if (queryWantsKg) {
+            if (product.weighted || "per kg" in squashed || "approx" in squashed) {
+                overlap += 0.15
+            } else {
+                val isMultiKgBag = pMeasures.any { it.first == "g" && it.second >= 1000.0 } ||
+                    "bag" in squashed || "prepacked" in squashed || "net" in squashed
+                if (isMultiKgBag) overlap -= 0.35
+            }
         }
         overlap += maxOf(0.0, 0.04 - rank * 0.004)
         return overlap

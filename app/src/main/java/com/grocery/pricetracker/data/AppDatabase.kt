@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WatchItem::class,
         PriceSnapshot::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -104,6 +104,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Earlier versions stored Coles weighted per-each estimates (e.g. $0.68 for a banana)
+                // under unitBasis = PER_KG. Drop those polluted online rows so historical lows and
+                // target-price alerts re-populate cleanly with real per-kg prices on next sync.
+                db.execSQL(
+                    "DELETE FROM price_snapshots WHERE source = 'coles_catalogue' AND unitBasis = 'PER_KG'",
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -115,7 +126,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "grocery-prices.db",
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                 ).build().also { instance = it }
             }
         }

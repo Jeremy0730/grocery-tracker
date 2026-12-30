@@ -504,22 +504,7 @@ class SyncService : Service() {
         val product = repo.getProduct(watch.productId)
         val isKg = product?.unitType == com.grocery.pricetracker.model.UnitType.KG
         val snaps = repo.snapshotsForWatch(watch.id)
-        val observations = snaps.map {
-            val basis = if (isKg) com.grocery.pricetracker.domain.UnitBasis.PER_KG else com.grocery.pricetracker.domain.UnitBasis.EACH
-            val trackedCents = if (isKg && it.unitBasis == com.grocery.pricetracker.domain.UnitBasis.PER_KG.name) {
-                it.unitPriceCents
-            } else {
-                it.priceCents
-            }
-            com.grocery.pricetracker.domain.PriceObservation(
-                weekStart = it.weekStart,
-                priceCents = it.priceCents,
-                wasPriceCents = it.wasPriceCents,
-                unitPriceCents = trackedCents,
-                unitBasis = basis,
-                promoLabel = it.promoLabel,
-            )
-        }
+        val observations = com.grocery.pricetracker.domain.CataloguePricing.observationsFor(snaps, isKg)
         val verdict = com.grocery.pricetracker.domain.HalfPriceCycle.analyse(
             observations,
             targetUnitCents = watch.targetUnitPriceCents,
