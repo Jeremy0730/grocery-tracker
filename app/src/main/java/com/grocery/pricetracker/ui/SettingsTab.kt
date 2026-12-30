@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.grocery.pricetracker.sync.ImapConfig
+import com.grocery.pricetracker.radar.ColesStorePrefs
 import com.grocery.pricetracker.sync.ImapPrefs
 import com.grocery.pricetracker.sync.ImapReceiptClient
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -123,6 +124,8 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
         }
     }
     var showImapDialog by remember { mutableStateOf(false) }
+    var showStoreDialog by remember { mutableStateOf(false) }
+    var colesStoreState by remember { mutableStateOf(ColesStorePrefs.load(context)) }
     var imapBusy by remember { mutableStateOf(false) }
     var imapConfig by remember { mutableStateOf(ImapPrefs.load(context)) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -140,6 +143,17 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow(Icons.Default.Sync, "Coles", stringResource(R.string.coles_desc)) {
                     onConnect(Store.COLES)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingRow(
+                    Icons.Default.Info,
+                    stringResource(R.string.coles_store_title),
+                    colesStoreState.configuredStoreId?.let { stringResource(R.string.coles_store_set, it) }
+                        ?: colesStoreState.lastActiveStoreId?.let { stringResource(R.string.coles_store_set, it) }
+                        ?: stringResource(R.string.coles_store_auto),
+                ) {
+                    colesStoreState = ColesStorePrefs.load(context)
+                    showStoreDialog = true
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow(
@@ -215,6 +229,44 @@ fun SettingsTab(vm: AppViewModel, onConnect: (Store) -> Unit) {
             }
             Box(Modifier.height(8.dp))
         }
+    }
+
+
+    if (showStoreDialog) {
+        var input by remember(colesStoreState) { mutableStateOf(colesStoreState.configuredStoreId.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showStoreDialog = false },
+            title = { Text(stringResource(R.string.coles_store_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.coles_store_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        label = { Text(stringResource(R.string.coles_store_label)) },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    ColesStorePrefs.setConfiguredStoreId(context, input)
+                    colesStoreState = ColesStorePrefs.load(context)
+                    showStoreDialog = false
+                }) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStoreDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     if (showImapDialog) {

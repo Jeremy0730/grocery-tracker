@@ -256,6 +256,8 @@ data class PriceSnapshot(
     val promoLabel: String? = null,
     /** `coles_catalogue`, `shelf_check`, or `manual`. */
     val source: String,
+    /** Local store ID (e.g. "0404") or "default" when national fallback was used. */
+    val storeCode: String? = null,
 )
 
 data class WatchItemRow(

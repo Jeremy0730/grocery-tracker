@@ -1,6 +1,8 @@
 package com.grocery.pricetracker.sync
 
+import android.content.Context
 import android.util.Log
+import com.grocery.pricetracker.radar.ColesStorePrefs
 import com.grocery.pricetracker.R
 import com.grocery.pricetracker.data.Repository
 import com.grocery.pricetracker.data.WatchItem
@@ -26,7 +28,7 @@ import java.io.IOException
  * store-bound WebView session cookies cannot trigger Coles' HTTP 500 `/_error` page, falling
  * back to the WebView's live session only when Imperva requires a solved `reese84` token.
  */
-class ColesPriceSync(private val webSession: WebSession?) {
+class ColesPriceSync(private val webSession: WebSession?, private val appContext: Context? = null) {
     private val session: WebSession get() = webSession ?: error("no web session")
     private var cachedBuildId: String? = null
 
@@ -69,9 +71,18 @@ class ColesPriceSync(private val webSession: WebSession?) {
         var searched = 0
         var processed = 0
 
+        val configuredStore = appContext?.let { ColesStorePrefs.load(it).configuredStoreId }
+        if (configuredStore != null) {
+            ColesStorePrefs.applyStoreCookie(configuredStore)
+        }
+        val cookieStore = ColesStorePrefs.detectFromWebViewCookies()
+        val preferredStore = configuredStore ?: cookieStore
+        var observedLocalStore: String? = null
+        var anyDefaultFallback = false
+
         if (toFetch.isNotEmpty()) {
             cachedBuildId = runCatching { readBuildId() }.getOrNull()
-            Log.i(TAG, "starting Coles capture count=${toFetch.size} buildId=$cachedBuildId")
+            Log.i(TAG, "starting Coles capture count=${toFetch.size} buildId=$cachedBuildId configuredStore=$configuredStore cookieStore=$cookieStore")
         }
 
         for ((index, watch) in toFetch.withIndex()) {
@@ -167,14 +178,35 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 continue
             }
 
-            val tracked = CataloguePricing.resolve(hit, product.unitType)
+            var finalHit = hit
+            var usedLocal = found.usedSameOrigin
+            var activeStore = found.storeId ?: preferredStore
+            // If discovery came from cookieless search, fetch /product/<id> with same-origin to get local store price.
+            if (!usedLocal) {
+                val localRes = runCatching { searchById(hit.id.toString()) }.getOrNull()
+                val localHit = localRes?.hits?.firstOrNull { it.id == hit.id }
+                if (localHit?.priceCents != null && localRes.usedSameOrigin) {
+                    finalHit = localHit
+                    usedLocal = true
+                    activeStore = localRes.storeId ?: preferredStore
+                }
+            }
+            val tracked = CataloguePricing.resolve(finalHit, product.unitType)
             if (tracked == null) {
                 skipped++
                 processed++
                 continue
             }
-            if (watch.catalogueId != hit.id.toString()) {
-                repo.setWatchCatalogue(watch.id, hit.id.toString(), null)
+            if (watch.catalogueId != finalHit.id.toString()) {
+                repo.setWatchCatalogue(watch.id, finalHit.id.toString(), null)
+            }
+            val storeCode = if (usedLocal) {
+                val code = activeStore?.takeIf { it != ColesStorePrefs.DEFAULT_COLES_STORE } ?: preferredStore ?: "local"
+                observedLocalStore = code
+                code
+            } else {
+                anyDefaultFallback = true
+                ColesStorePrefs.STORE_CODE_DEFAULT
             }
             repo.recordSnapshot(
                 watchId = watch.id,
@@ -184,8 +216,9 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 wasPriceCents = tracked.wasPriceCents,
                 unitPriceCents = tracked.priceCents,
                 unitBasis = tracked.basis.name,
-                promoLabel = hit.promoLabel,
+                promoLabel = finalHit.promoLabel,
                 source = Repository.SOURCE_COLES,
+                storeCode = storeCode,
             )
             captured++
             processed++
@@ -194,6 +227,13 @@ class ColesPriceSync(private val webSession: WebSession?) {
             }
         }
 
+        if (captured > 0 && appContext != null) {
+            ColesStorePrefs.recordLastCapture(
+                context = appContext,
+                storeId = observedLocalStore ?: preferredStore,
+                usedDefaultFallback = observedLocalStore == null && anyDefaultFallback,
+            )
+        }
         val pendingCount = ((toFetch.size - processed) + retryableFailures).coerceAtLeast(0)
 
         return Result(
@@ -331,32 +371,18 @@ class ColesPriceSync(private val webSession: WebSession?) {
 
     private suspend fun searchById(catalogueId: String): SearchResult {
         val quoted = JSONObject.quote(catalogueId)
-        val buildId = cachedBuildId
-        if (!buildId.isNullOrBlank()) {
-            val quotedBuild = JSONObject.quote(buildId)
-            val nd = runCatching {
-                probe(
-                    call(
-                        fetchJsonScript(
-                            "'/_next/data/' + encodeURIComponent($quotedBuild) + '/en/search/products.json?q=' + encodeURIComponent($quoted)",
-                            credentials = "omit",
-                        ),
-                    ),
-                )
-            }.getOrNull()
-            if (nd != null) {
-                if (nd.status == 404) cachedBuildId = null
-                if (nd.hits.isNotEmpty()) return SearchResult(nd.hits, "", false)
-            }
-        }
-
-        // Direct product page works both cookieless and with session cookies.
-        for (cred in listOf("omit", "same-origin")) {
+        // Prefer same-origin on /product/<id> so Coles prices using the user's selected local store;
+        // fall back to cookieless omit if the session returns HTTP 500 or an empty shell.
+        for (cred in listOf("same-origin", "omit")) {
             val product = runCatching {
                 probe(call(fetchHtmlScript("'/product/' + encodeURIComponent($quoted)", credentials = cred)))
             }.getOrNull() ?: continue
             product.buildId?.let { cachedBuildId = it }
-            if (product.hits.isNotEmpty()) return SearchResult(product.hits, "", false)
+            if (product.hits.isNotEmpty()) {
+                val h = product.hits.first()
+                Log.i(TAG, "product/$catalogueId cred=$cred storeId=${product.storeId} now=${h.priceCents} unit=${h.unitPriceCents}/${h.unitMeasure}")
+                return SearchResult(product.hits, "", false, storeId = product.storeId, usedSameOrigin = (cred == "same-origin"))
+            }
         }
         return SearchResult(emptyList(), "", false)
     }
@@ -417,6 +443,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
         val next: String,
         val hits: List<CatalogueHit>,
         val buildId: String?,
+        val storeId: String? = null,
         val serverError: Boolean,
         val blocked: Boolean,
         val challengeShell: Boolean,
@@ -431,6 +458,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 next = raw,
                 hits = if (err) emptyList() else ColesCatalogue.hitsFromNextData(raw),
                 buildId = ColesCatalogue.extractBuildId(raw),
+                storeId = ColesCatalogue.extractStoreId(raw),
                 serverError = err,
                 blocked = false,
                 challengeShell = raw.isBlank(),
@@ -448,6 +476,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
             next = next,
             hits = hits,
             buildId = buildId,
+            storeId = ColesCatalogue.extractStoreId(next),
             serverError = serverError,
             blocked = blocked,
             challengeShell = challenge,
@@ -471,6 +500,8 @@ class ColesPriceSync(private val webSession: WebSession?) {
         val hits: List<CatalogueHit>,
         val emptyHint: String,
         val retryableEmpty: Boolean = false,
+        val storeId: String? = null,
+        val usedSameOrigin: Boolean = false,
     )
 
     private companion object {

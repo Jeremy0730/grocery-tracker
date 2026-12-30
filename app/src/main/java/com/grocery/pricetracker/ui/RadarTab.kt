@@ -61,6 +61,7 @@ import com.grocery.pricetracker.domain.UnitBasis
 import com.grocery.pricetracker.domain.UnitPrice
 import com.grocery.pricetracker.model.Store
 import androidx.compose.material3.OutlinedButton
+import com.grocery.pricetracker.radar.ColesStorePrefs
 import com.grocery.pricetracker.radar.RadarScheduler
 import com.grocery.pricetracker.sync.SyncService
 import java.time.Instant
@@ -185,6 +186,20 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        val storeState = remember(status, pendingThisWeek) { ColesStorePrefs.load(context) }
+                        val storeIdShown = storeState.configuredStoreId ?: storeState.lastActiveStoreId
+                        val storeNote = when {
+                            storeState.usedDefaultFallback -> stringResource(R.string.radar_store_default)
+                            !storeIdShown.isNullOrBlank() -> stringResource(R.string.radar_store_local, storeIdShown)
+                            else -> null
+                        }
+                        if (storeNote != null) {
+                            Text(
+                                storeNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (pendingThisWeek > 0) {
                             val pendingNote = if (nextRetryText != null) {

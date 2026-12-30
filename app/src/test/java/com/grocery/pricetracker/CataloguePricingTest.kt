@@ -7,7 +7,10 @@ import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.HalfPriceCycle
 import com.grocery.pricetracker.domain.PriceObservation
 import com.grocery.pricetracker.domain.UnitBasis
+import com.grocery.pricetracker.data.PriceSnapshot
+import com.grocery.pricetracker.model.Store
 import com.grocery.pricetracker.model.UnitType
+import com.grocery.pricetracker.radar.ColesStorePrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -209,5 +212,41 @@ class CataloguePricingTest {
         val queries = ColesMatch.searchQueries("Coles Bean Shoots Prepacked 350g")
         assertTrue(queries.contains("Coles Bean Shoots 350g"))
         assertTrue(queries.contains("Bean Shoots 350g"))
+    }
+
+
+    @Test
+    fun normalizesAndExtractsColesStoreIdFromCookiesAndNextData() {
+        assertEquals("0404", ColesStorePrefs.normalizeStoreId("404"))
+        assertEquals("0404", ColesStorePrefs.normalizeStoreId("0404"))
+        assertEquals("0404", ColesStorePrefs.normalizeStoreId("0404CC0404"))
+        assertNull(ColesStorePrefs.normalizeStoreId(""))
+
+        val cookie = "shopping-method=clickAndCollect; fulfillmentStoreId=0404CC0404; foo=bar"
+        assertEquals("0404", ColesStorePrefs.parseStoreIdFromCookie(cookie))
+
+        val nextJson = """{"props":{"initialState":{"storeId":"7674","fulfillment":{"fulfillmentStoreId":"0404"}}}}"""
+        assertEquals("0404", ColesCatalogue.extractStoreId(nextJson))
+    }
+
+    @Test
+    fun doesNotMixDefaultAndLocalStoreSnapshotsInHistory() {
+        val snaps = listOf(
+            PriceSnapshot(
+                id = 1, watchId = 1, productId = 1, store = Store.COLES,
+                capturedAt = 1L, weekStart = 20810L, priceCents = 400L,
+                unitPriceCents = 400L, unitBasis = UnitBasis.PER_KG.name,
+                source = "coles_catalogue", storeCode = "default",
+            ),
+            PriceSnapshot(
+                id = 2, watchId = 1, productId = 1, store = Store.COLES,
+                capturedAt = 2L, weekStart = 20817L, priceCents = 350L,
+                unitPriceCents = 350L, unitBasis = UnitBasis.PER_KG.name,
+                source = "coles_catalogue", storeCode = "0404",
+            ),
+        )
+        val obs = CataloguePricing.observationsFor(snaps, isKg = true)
+        assertEquals(1, obs.size)
+        assertEquals(350L, obs[0].unitPriceCents)
     }
 }

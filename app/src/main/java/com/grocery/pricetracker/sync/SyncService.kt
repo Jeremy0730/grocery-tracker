@@ -257,7 +257,7 @@ class SyncService : Service() {
         if (colesPending.isNotEmpty()) {
             val colesRes = try {
                 val session = openSite(Store.COLES, urlOverride = PUBLIC_COLES_URL)
-                ColesPriceSync(session).capture(
+                ColesPriceSync(session, this).capture(
                     repo = repo,
                     watches = watches,
                     alreadyCapturedIds = alreadyCaptured,
@@ -406,7 +406,7 @@ class SyncService : Service() {
         val alreadyCaptured = if (forceAll) emptySet() else repo.capturedColesWatchIdsForWeek(weekStart)
         val dealLines = ArrayList<String>()
         val result = if (session != null && !onlineBlocked) {
-            ColesPriceSync(session).capture(
+            ColesPriceSync(session, this).capture(
                 repo = repo,
                 watches = watches,
                 alreadyCapturedIds = alreadyCaptured,

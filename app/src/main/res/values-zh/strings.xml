@@ -424,5 +424,12 @@
     <string name="radar_err_blocked">网站暂时拦截了在线查询，将稍后自动重试</string>
     <string name="radar_err_server">超市搜索服务临时报错（HTTP 500），将自动重试</string>
     <string name="radar_err_unavailable">超市网站暂时不可用（HTTP 503），将稍后自动重试</string>
+    <string name="coles_store_title">Coles 本地门店</string>
+    <string name="coles_store_auto">自动从 Coles 登录会话检测</string>
+    <string name="coles_store_set">门店 #%1$s</string>
+    <string name="coles_store_dialog_hint">输入 4 位 Coles 门店编号（例如 Casuarina 为 0404）。留空则自动从 Coles 登录会话检测。</string>
+    <string name="coles_store_label">门店编号（例如 0404）</string>
+    <string name="radar_store_local">当前价格门店：Coles #%1$s</string>
+    <string name="radar_store_default">当前使用 Coles 默认门店价（可在设置中绑定本地门店）</string>
 </resources>
 

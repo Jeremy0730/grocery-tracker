@@ -65,7 +65,15 @@ object CataloguePricing {
 
     fun observationsFor(snapshots: List<PriceSnapshot>, isKg: Boolean): List<PriceObservation> {
         val basis = if (isKg) UnitBasis.PER_KG else UnitBasis.EACH
-        return snapshots.map { snap ->
+        val latestStore = snapshots.maxByOrNull { it.weekStart }?.storeCode
+        val consistent = if (latestStore != null) {
+            // Keep history on the same store pricing basis (avoid mixing national fallback with local store).
+            val filtered = snapshots.filter { it.storeCode == latestStore || (it.storeCode == null && latestStore != "default") }
+            filtered.ifEmpty { snapshots }
+        } else {
+            snapshots
+        }
+        return consistent.map { snap ->
             val trackedCents = if (isKg && snap.unitBasis == UnitBasis.PER_KG.name) {
                 snap.unitPriceCents
             } else {

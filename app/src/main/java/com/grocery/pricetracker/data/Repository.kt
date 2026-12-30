@@ -545,6 +545,7 @@ class Repository(private val db: AppDatabase) {
         source: String,
         capturedAt: Long = System.currentTimeMillis(),
         weekStart: Long? = null,
+        storeCode: String? = null,
     ): Boolean {
         val week = weekStart ?: run {
             val zone = java.time.ZoneId.of("Australia/Darwin")
@@ -563,6 +564,7 @@ class Repository(private val db: AppDatabase) {
                         unitBasis = unitBasis,
                         promoLabel = promoLabel,
                         source = source,
+                        storeCode = storeCode ?: existing.storeCode,
                     ),
                 )
                 false
@@ -580,6 +582,7 @@ class Repository(private val db: AppDatabase) {
                         unitBasis = unitBasis,
                         promoLabel = promoLabel,
                         source = source,
+                        storeCode = storeCode,
                     ),
                 )
                 true

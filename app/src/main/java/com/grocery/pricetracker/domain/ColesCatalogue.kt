@@ -30,6 +30,14 @@ object ColesCatalogue {
         return root.optString("buildId").trim().ifBlank { null }
     }
 
+    private val storeIdRe = Regex(""""(?:fulfillmentStoreId|storeId)"\s*:\s*"0*(\d{1,5})[^"]*"""")
+
+    /** Extracts the active Coles 4-digit storeId (e.g. "0404", "7674") from __NEXT_DATA__ JSON. */
+    fun extractStoreId(json: String): String? {
+        val matches = storeIdRe.findAll(json).map { it.groupValues[1].padStart(4, '0') }.toList()
+        return matches.firstOrNull { it != "7674" }
+    }
+
     fun isErrorNextData(json: String): Boolean {
         if (json.isBlank()) return false
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return false
