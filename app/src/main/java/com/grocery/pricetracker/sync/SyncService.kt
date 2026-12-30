@@ -90,16 +90,15 @@ class SyncService : Service() {
         var imported = 0
         var final: SyncStatus
         try {
-            if (taskName == TASK_PRICES && repo.enabledWatches().isEmpty()) {
-                com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this)
-                final = SyncStatus(Store.COLES, false, str(R.string.radar_done_none), 0)
+            if (taskName == TASK_PRICES) {
+                final = runMultiStorePriceCapture(repo)
+                imported = final.imported
             } else {
             val session = openSite(
                 when (taskName) {
-                    TASK_PHOTOS, TASK_PRICES -> Store.COLES
+                    TASK_PHOTOS -> Store.COLES
                     else -> store
                 },
-                urlOverride = if (taskName == TASK_PRICES) PUBLIC_COLES_URL else null,
             )
             when (taskName) {
                 TASK_PHOTOS -> {
@@ -214,6 +213,183 @@ class SyncService : Service() {
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, notification(store, final.message, ongoing = false))
         stopSelf()
+    }
+
+    private suspend fun runMultiStorePriceCapture(
+        repo: com.grocery.pricetracker.data.Repository,
+    ): SyncStatus {
+        val watches = repo.enabledWatches()
+        val weekStart = com.grocery.pricetracker.radar.RadarScheduler.currentWeekStart()
+        if (watches.isEmpty()) {
+            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this, weekStart)
+            return SyncStatus(Store.COLES, false, str(R.string.radar_done_none), 0, task = TASK_PRICES)
+        }
+        val alreadyCaptured = if (forceAll) emptySet() else repo.capturedColesWatchIdsForWeek(weekStart)
+        val colesPending = watches.filter { it.store == Store.COLES && (forceAll || it.id !in alreadyCaptured) }
+        val wooliesPending = watches.filter { it.store == Store.WOOLWORTHS && (forceAll || it.id !in alreadyCaptured) }
+
+        if (colesPending.isEmpty() && wooliesPending.isEmpty()) {
+            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this, weekStart)
+            return SyncStatus(Store.COLES, false, str(R.string.radar_already_synced, watches.size), 0, task = TASK_PRICES)
+        }
+
+        val dealLines = ArrayList<String>()
+        val isDeal: suspend (com.grocery.pricetracker.data.WatchItem) -> String? = { watch ->
+            dealReason(repo, watch)?.also { dealLines += "\${repo.getProduct(watch.productId)?.name}: $it" }
+        }
+        val progressCb: (Int, Int, String) -> Unit = { index, total, note ->
+            val message = if (note.isBlank()) {
+                str(R.string.radar_progress, index, total)
+            } else {
+                str(R.string.radar_progress_note, index, total, note)
+            }
+            update(SyncStatus(Store.COLES, true, message, index, task = TASK_PRICES))
+        }
+
+        var captured = 0
+        var shelfFallback = 0
+        val alreadySynced = watches.size - colesPending.size - wooliesPending.size
+        var pendingCount = 0
+        var skipped = 0
+        var blocked = false
+        var errorMessage: String? = null
+
+        if (colesPending.isNotEmpty()) {
+            val colesRes = try {
+                val session = openSite(Store.COLES, urlOverride = PUBLIC_COLES_URL)
+                ColesPriceSync(session).capture(
+                    repo = repo,
+                    watches = watches,
+                    alreadyCapturedIds = alreadyCaptured,
+                    forceRefreshAll = forceAll,
+                    progress = { i, _, note -> progressCb(i, watches.size, note) },
+                    isDeal = isDeal,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                var shelf = 0
+                for (w in colesPending) {
+                    if (repo.snapshotFromShelf(w)) {
+                        shelf++
+                        isDeal(w)
+                    }
+                }
+                val isBlock = e is BlockedException || e is ChallengeException
+                ColesPriceSync.Result(
+                    captured = 0,
+                    shelfFallback = shelf,
+                    alreadySynced = 0,
+                    pendingCount = colesPending.size,
+                    skipped = (colesPending.size - shelf).coerceAtLeast(0),
+                    blocked = isBlock,
+                    errorMessage = if (isBlock) "blocked" else (e.message ?: "network error"),
+                    deals = emptyList(),
+                )
+            }
+            captured += colesRes.captured
+            shelfFallback += colesRes.shelfFallback
+            pendingCount += colesRes.pendingCount
+            skipped += colesRes.skipped
+            if (colesRes.blocked) blocked = true
+            if (colesRes.errorMessage != null) errorMessage = colesRes.errorMessage
+        }
+
+        if (wooliesPending.isNotEmpty()) {
+            val wooliesRes = try {
+                update(SyncStatus(Store.WOOLWORTHS, true, str(R.string.radar_opening_woolworths), task = TASK_PRICES))
+                val session = openSite(Store.WOOLWORTHS, urlOverride = PUBLIC_WOOLWORTHS_URL)
+                WoolworthsPriceSync(session).capture(
+                    repo = repo,
+                    watches = watches,
+                    alreadyCapturedIds = alreadyCaptured,
+                    forceRefreshAll = forceAll,
+                    progressOffset = watches.count { it.store == Store.COLES },
+                    totalWatches = watches.size,
+                    progress = progressCb,
+                    isDeal = isDeal,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                var shelf = 0
+                for (w in wooliesPending) {
+                    if (repo.snapshotFromShelf(w)) {
+                        shelf++
+                        isDeal(w)
+                    }
+                }
+                val isBlock = e is BlockedException || e is ChallengeException
+                ColesPriceSync.Result(
+                    captured = 0,
+                    shelfFallback = shelf,
+                    alreadySynced = 0,
+                    pendingCount = wooliesPending.size,
+                    skipped = (wooliesPending.size - shelf).coerceAtLeast(0),
+                    blocked = isBlock,
+                    errorMessage = if (isBlock) "blocked" else (e.message ?: "network error"),
+                    deals = emptyList(),
+                )
+            }
+            captured += wooliesRes.captured
+            shelfFallback += wooliesRes.shelfFallback
+            pendingCount += wooliesRes.pendingCount
+            skipped += wooliesRes.skipped
+            if (wooliesRes.blocked) blocked = true
+            if (wooliesRes.errorMessage != null) errorMessage = wooliesRes.errorMessage
+        }
+
+        val totalCaptured = captured + shelfFallback
+        if (dealLines.isNotEmpty()) {
+            com.grocery.pricetracker.radar.RadarNotify.postDeals(this, dealLines)
+        }
+
+        val incomplete = pendingCount > 0 || blocked || errorMessage != null
+        if (!incomplete) {
+            com.grocery.pricetracker.radar.RadarScheduler.markCompleted(this, weekStart)
+        } else {
+            if (captured > 0) {
+                com.grocery.pricetracker.radar.RadarScheduler.markPartialSuccess(this, weekStart)
+            }
+            val decision = com.grocery.pricetracker.domain.RadarRetryPolicy.nextRetry(
+                currentWeekStart = weekStart,
+                state = com.grocery.pricetracker.radar.RadarScheduler.retryState(this),
+                pendingCount = pendingCount.coerceAtLeast(1),
+            )
+            if (decision.shouldSchedule) {
+                com.grocery.pricetracker.radar.RadarScheduler.scheduleRetry(
+                    context = this,
+                    delayMillis = decision.delayMillis,
+                    nextRetryCount = decision.nextRetryCount,
+                    weekStart = weekStart,
+                    error = errorMessage ?: "blocked",
+                )
+            } else {
+                com.grocery.pricetracker.radar.RadarScheduler.recordAttempt(
+                    context = this,
+                    weekStart = weekStart,
+                    error = errorMessage ?: "blocked",
+                )
+            }
+        }
+
+        val message = when {
+            blocked && pendingCount > 0 ->
+                str(R.string.radar_partial_retry, captured + alreadySynced, pendingCount)
+            errorMessage != null && pendingCount > 0 ->
+                str(R.string.radar_partial_retry, captured + alreadySynced, pendingCount)
+            totalCaptured > 0 -> str(R.string.radar_done, captured, shelfFallback)
+            alreadySynced > 0 -> str(R.string.radar_already_synced, alreadySynced)
+            else -> str(R.string.radar_done_none)
+        }
+        return SyncStatus(
+            Store.COLES,
+            false,
+            message,
+            totalCaptured,
+            failed = incomplete && totalCaptured == 0 && alreadySynced == 0,
+            task = TASK_PRICES,
+        )
     }
 
     private suspend fun runPriceCapture(
@@ -358,6 +534,8 @@ class SyncService : Service() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun openSite(store: Store, urlOverride: String? = null): WebSession {
+        webView?.destroy()
+        webView = null
         val view = WebView(this)
         webView = view
         val width = resources.displayMetrics.widthPixels.coerceAtLeast(1080)
@@ -420,6 +598,7 @@ class SyncService : Service() {
                     taskName == TASK_PHOTOS && ongoing -> str(R.string.photo_notif_running)
                     taskName == TASK_PHOTOS -> str(R.string.photo_notif_done)
                     taskName == TASK_PRICES && ongoing -> str(R.string.radar_notif_running)
+                    taskName == TASK_PRICES && (mutableStatus.value?.failed == true) -> str(R.string.radar_notif_partial)
                     taskName == TASK_PRICES -> str(R.string.radar_notif_done)
                     ongoing -> str(R.string.sync_notif_running, store.label)
                     else -> str(R.string.sync_notif_done, store.label)
@@ -454,6 +633,7 @@ class SyncService : Service() {
         private const val EXTRA_TASK = "task"
         private const val EXTRA_FORCE_ALL = "force_all"
         private const val PUBLIC_COLES_URL = "https://www.coles.com.au/"
+        private const val PUBLIC_WOOLWORTHS_URL = "https://www.woolworths.com.au/"
         private const val ACTION_CANCEL = "cancel"
         const val TASK_ORDERS = "orders"
         const val TASK_PHOTOS = "photos"
@@ -466,6 +646,7 @@ class SyncService : Service() {
             const host = location.hostname;
             if (/coles\.com\.au""" + "$" + """/.test(host)) return (window.__NEXT_DATA__ || document.getElementById('__NEXT_DATA__')) ? 'ok' : 'loading';
             if (/woolworthsrewards\.com\.au""" + "$" + """/.test(host)) return document.readyState === 'complete' ? 'ok' : 'loading';
+            if (/(^|\.)woolworths\.com\.au""" + "$" + """/.test(host)) return document.readyState === 'complete' ? 'ok' : 'loading';
             return 'other page: ' + host;
         """
 

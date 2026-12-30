@@ -107,6 +107,7 @@ class WebSession(private val context: Context, val webView: WebView, private val
         val ALLOWED_ORIGINS = setOf(
             "https://www.woolworthsrewards.com.au",
             "https://*.woolworthsrewards.com.au",
+            "https://www.woolworths.com.au",
             "https://*.woolworths.com.au",
             "https://www.coles.com.au",
             "https://*.coles.com.au",

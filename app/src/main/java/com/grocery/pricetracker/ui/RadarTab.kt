@@ -212,6 +212,30 @@ fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        val lastErrRaw = retryState.lastError?.trim().orEmpty()
+                        if (pendingThisWeek > 0 && lastErrRaw.isNotEmpty() && !running) {
+                            val friendlyErr = when {
+                                lastErrRaw.equals("blocked", true) -> stringResource(R.string.radar_err_blocked)
+                                lastErrRaw.contains("503") -> stringResource(R.string.radar_err_unavailable)
+                                lastErrRaw.contains("500") -> stringResource(R.string.radar_err_server)
+                                else -> lastErrRaw
+                            }
+                            Text(
+                                stringResource(R.string.radar_last_error, friendlyErr),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else if (!running && status?.task == SyncService.TASK_PRICES && !status?.message.isNullOrBlank()) {
+                            Text(
+                                status?.message.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (status?.failed == true) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (pendingThisWeek > 0) {
                                 OutlinedButton(

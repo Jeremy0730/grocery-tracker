@@ -28,7 +28,7 @@ data class CatalogueHit(
 object ColesMatch {
     private val stop = setOf(
         "the", "a", "an", "of", "with", "and", "or", "for", "per", "kg", "each",
-        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx", "coles",
+        "pack", "packs", "loose", "pk", "ea", "no", "added", "approx", "coles", "woolworths", "woolies",
     )
     private val flavours = setOf(
         "passionfruit", "strawberry", "mango", "vanilla", "chocolate", "choc",
@@ -63,7 +63,7 @@ object ColesMatch {
             .ifBlank { productName.trim() }
         val out = LinkedHashSet<String>()
         out += cleaned
-        val noColes = cleaned.replace(Regex("""(?i)^coles\s+"""), "").trim()
+        val noColes = cleaned.replace(Regex("""(?i)^(?:coles|woolworths|woolies)\s+"""), "").trim()
         if (noColes.length >= 3 && noColes != cleaned) {
             out += noColes
         }

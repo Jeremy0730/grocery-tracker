@@ -9,21 +9,25 @@ import com.grocery.pricetracker.domain.ColesCatalogue
 import com.grocery.pricetracker.domain.ColesMatch
 import com.grocery.pricetracker.domain.RadarRetryPolicy
 import com.grocery.pricetracker.domain.UnitBasis
-import com.grocery.pricetracker.model.UnitType
 import com.grocery.pricetracker.model.Store
+import com.grocery.pricetracker.model.UnitType
 import com.grocery.pricetracker.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import java.io.IOException
 
 /**
  * Captures weekly Coles catalogue prices for watched items without requiring a Coles login,
- * slowly and politely. Supports per-item resumable runs: items already captured this week are
- * skipped on retries, and on bot-check or transient network failures the run stops politely
- * instead of hammering Coles.
+ * slowly and politely.
+ *
+ * Uses cookieless (`credentials: 'omit'`) Next.js data and HTML fetches first so stale or
+ * store-bound WebView session cookies cannot trigger Coles' HTTP 500 `/_error` page, falling
+ * back to the WebView's live session only when Imperva requires a solved `reese84` token.
  */
 class ColesPriceSync(private val webSession: WebSession?) {
     private val session: WebSession get() = webSession ?: error("no web session")
+    private var cachedBuildId: String? = null
 
     data class Result(
         val captured: Int,
@@ -57,11 +61,17 @@ class ColesPriceSync(private val webSession: WebSession?) {
         var captured = 0
         var shelfFallback = 0
         var skipped = 0
+        var retryableFailures = 0
         var blocked = false
         var errorMessage: String? = null
         val deals = ArrayList<DealHit>()
         var searched = 0
         var processed = 0
+
+        if (toFetch.isNotEmpty()) {
+            cachedBuildId = runCatching { readBuildId() }.getOrNull()
+            Log.i(TAG, "starting Coles capture count=${toFetch.size} buildId=$cachedBuildId")
+        }
 
         for ((index, watch) in toFetch.withIndex()) {
             progress(alreadySynced + index + 1, coles.size, "")
@@ -72,18 +82,19 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 continue
             }
             if (searched > 0) {
-                politePause(12_000, 8_000)
-                if (searched % 4 == 0) politePause(25_000, 15_000)
+                politePause(4_500, 3_000)
+                if (searched % 5 == 0) politePause(14_000, 8_000)
             }
             searched++
 
-            var found = SearchResult(emptyList(), "")
+            var found = SearchResult(emptyList(), "", false)
             var hit: CatalogueHit? = null
+            var itemError: String? = null
             try {
                 val queries = ColesMatch.searchQueries(product.name)
                 for ((qi, q) in queries.withIndex()) {
-                    if (qi > 0) politePause(3_000, 2_000)
-                    found = search(q, if (qi == 0) watch.catalogueId else null)
+                    if (qi > 0) politePause(2_000, 1_500)
+                    found = searchWithRetry(q, if (qi == 0) watch.catalogueId else null)
                     hit = pickHit(product.name, watch, found.hits)
                     Log.i(TAG, "search q='$q' hits=${found.hits.size} matched=${hit?.id}:${hit?.name} (${hit?.size}) price=${hit?.priceCents}")
                     if (hit?.priceCents != null) break
@@ -95,12 +106,36 @@ class ColesPriceSync(private val webSession: WebSession?) {
                 blocked = true
                 errorMessage = "blocked"
                 break
+            } catch (e: IOException) {
+                Log.w(TAG, "Coles transient error for ${product.name}: ${e.message}")
+                itemError = e.message ?: "network error"
             } catch (e: Exception) {
-                Log.w(TAG, "Transient fetch failure at ${index + 1}/${toFetch.size}: ${e.message}")
+                Log.w(TAG, "Unexpected fetch failure at ${index + 1}/${toFetch.size}: ${e.message}")
                 errorMessage = e.message ?: "network error"
                 break
             }
+
+            if (itemError != null) {
+                retryableFailures++
+                errorMessage = itemError
+                if (repo.snapshotFromShelf(watch)) {
+                    shelfFallback++
+                    isDeal(watch)?.let { reason ->
+                        deals += DealHit(watch.id, watch.productId, product.name, reason)
+                    }
+                    progress(alreadySynced + index + 1, coles.size, str(R.string.radar_shelf_fallback))
+                } else {
+                    progress(alreadySynced + index + 1, coles.size, itemError)
+                }
+                processed++
+                continue
+            }
+
             if (hit?.priceCents == null) {
+                if (found.retryableEmpty) {
+                    retryableFailures++
+                    if (errorMessage == null) errorMessage = found.emptyHint.ifBlank { "empty search page" }
+                }
                 val usedShelf = repo.snapshotFromShelf(watch)
                 if (usedShelf) {
                     shelfFallback++
@@ -115,7 +150,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
                         found.hits.isEmpty() -> str(R.string.radar_skip_none)
                         else -> str(R.string.radar_skip_price)
                     }
-                    Log.i(TAG, "no price name=${product.name} hits=${found.hits.size}")
+                    Log.i(TAG, "no price name=${product.name} hits=${found.hits.size} retryable=${found.retryableEmpty}")
                     progress(alreadySynced + index + 1, coles.size, why)
                 }
                 processed++
@@ -151,20 +186,7 @@ class ColesPriceSync(private val webSession: WebSession?) {
             }
         }
 
-        val pendingCount = (toFetch.size - processed).coerceAtLeast(0)
-
-        // Non-Coles watches (e.g. Woolworths): shelf / manual only.
-        for (watch in watches.filter { it.store != Store.COLES && it.enabled }) {
-            val product = repo.getProduct(watch.productId) ?: continue
-            if (repo.snapshotFromShelf(watch)) {
-                shelfFallback++
-                isDeal(watch)?.let { reason ->
-                    deals += DealHit(watch.id, watch.productId, product.name, reason)
-                }
-            } else {
-                skipped++
-            }
-        }
+        val pendingCount = ((toFetch.size - processed) + retryableFailures).coerceAtLeast(0)
 
         return Result(
             captured = captured,
@@ -186,104 +208,242 @@ class ColesPriceSync(private val webSession: WebSession?) {
         return ColesMatch.best(productName, hits)
     }
 
+    private suspend fun searchWithRetry(query: String, catalogueId: String?): SearchResult {
+        return try {
+            search(query, catalogueId)
+        } catch (e: IOException) {
+            Log.w(TAG, "retrying q='$query' after transient error: ${e.message}")
+            politePause(3_000, 1_500)
+            search(query, catalogueId)
+        }
+    }
+
+    private suspend fun readBuildId(): String? {
+        val raw = call(
+            """
+            const nd = window.__NEXT_DATA__ || (() => {
+              const el = document.getElementById('__NEXT_DATA__');
+              try { return el ? JSON.parse(el.textContent || '{}') : null; } catch (e) { return null; }
+            })();
+            return (nd && nd.buildId) ? String(nd.buildId) : '';
+            """.trimIndent(),
+        )
+        return raw.trim().ifBlank { null }
+    }
+
     private suspend fun search(query: String, catalogueId: String?): SearchResult {
         if (!catalogueId.isNullOrBlank()) {
             val byId = searchById(catalogueId)
             if (byId.hits.isNotEmpty()) return byId
         }
         val quoted = JSONObject.quote(query)
-        val fetched = probe(call(fetchScript("'/search/products?q=' + encodeURIComponent($quoted)")))
-        if (fetched.serverError) {
-            Log.w(TAG, "search q='$query' HTTP ${fetched.status} error page; not treating as an empty catalogue")
-            throw java.io.IOException("Coles search HTTP ${fetched.status}")
-        }
-        val fromFetch = ColesCatalogue.hitsFromNextData(fetched.next)
-        if (fromFetch.isNotEmpty()) return SearchResult(fromFetch, "")
 
-        val where = call(
-            """
-            if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
-            const q = $quoted;
-            const encoded = encodeURIComponent(q);
-            const params = new URLSearchParams(location.search);
-            if (location.pathname.indexOf('/search') < 0 || params.get('q') !== q) {
-              setTimeout(() => { location.href = '/search/products?q=' + encoded; }, 30);
-              return 'NAV';
+        // Tier 1: cookieless Next.js JSON data (~17 KB), avoids poisoned WebView session cookies.
+        val buildId = cachedBuildId
+        if (!buildId.isNullOrBlank()) {
+            val quotedBuild = JSONObject.quote(buildId)
+            val nd = probe(
+                call(
+                    fetchJsonScript(
+                        "'/_next/data/' + encodeURIComponent($quotedBuild) + '/en/search/products.json?q=' + encodeURIComponent($quoted)",
+                        credentials = "omit",
+                    ),
+                ),
+            )
+            when {
+                nd.status == 404 -> {
+                    Log.i(TAG, "Coles buildId $buildId rotated (404); refreshing from HTML")
+                    cachedBuildId = null
+                }
+                nd.hits.isNotEmpty() -> return SearchResult(nd.hits, "", false)
             }
-            return 'HERE';
-            """.trimIndent(),
-        )
-        if (where == "NAV") delay(2_500)
-        repeat(8) {
-            val page = probe(call(domScript()))
-            if (page.serverError) {
-                Log.w(TAG, "search page q='$query' is a Coles error page; stopping this item")
-                throw java.io.IOException("Coles search error page")
-            }
-            val hits = ColesCatalogue.hitsFromNextData(page.next)
-            if (hits.isNotEmpty()) return SearchResult(hits, "")
-            delay(1_500)
         }
-        return SearchResult(emptyList(), str(R.string.radar_skip_page_empty))
+
+        // Tier 2: cookieless HTML search page (also refreshes buildId).
+        val htmlOmit = probe(
+            call(
+                fetchHtmlScript(
+                    "'/search/products?q=' + encodeURIComponent($quoted)",
+                    credentials = "omit",
+                ),
+            ),
+        )
+        htmlOmit.buildId?.let { cachedBuildId = it }
+        if (htmlOmit.hits.isNotEmpty()) return SearchResult(htmlOmit.hits, "", false)
+
+        // Tier 3: same-origin HTML fallback when cookieless hit Imperva challenge or 429.
+        val needSameOrigin = htmlOmit.blocked || htmlOmit.challengeShell || htmlOmit.status == 429
+        if (needSameOrigin) {
+            val htmlSame = probe(
+                call(
+                    fetchHtmlScript(
+                        "'/search/products?q=' + encodeURIComponent($quoted)",
+                        credentials = "same-origin",
+                    ),
+                ),
+            )
+            htmlSame.buildId?.let { cachedBuildId = it }
+            if (htmlSame.blocked || htmlSame.status == 429) throw BlockedException()
+            if (htmlSame.serverError) throw IOException("Coles search HTTP ${htmlSame.status}")
+            if (htmlSame.hits.isNotEmpty()) return SearchResult(htmlSame.hits, "", false)
+        } else if (htmlOmit.serverError) {
+            throw IOException("Coles search HTTP ${htmlOmit.status}")
+        }
+
+        // Tier 4: live DOM navigation only when fetch returned an empty non-error shell.
+        if (htmlOmit.challengeShell || htmlOmit.next.isBlank()) {
+            val where = call(
+                """
+                if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
+                const q = $quoted;
+                const encoded = encodeURIComponent(q);
+                const params = new URLSearchParams(location.search);
+                if (location.pathname.indexOf('/search') < 0 || params.get('q') !== q) {
+                  setTimeout(() => { location.href = '/search/products?q=' + encoded; }, 30);
+                  return 'NAV';
+                }
+                return 'HERE';
+                """.trimIndent(),
+            )
+            if (where == "NAV") delay(2_500)
+            repeat(6) {
+                val page = probe(call(domScript()))
+                page.buildId?.let { cachedBuildId = it }
+                if (page.blocked) throw BlockedException()
+                if (page.serverError) throw IOException("Coles search error page")
+                if (page.hits.isNotEmpty()) return SearchResult(page.hits, "", false)
+                delay(1_500)
+            }
+            return SearchResult(emptyList(), str(R.string.radar_skip_page_empty), retryableEmpty = true)
+        }
+
+        // Page loaded valid __NEXT_DATA__ with zero results.
+        return SearchResult(emptyList(), str(R.string.radar_skip_none), retryableEmpty = false)
     }
 
     private suspend fun searchById(catalogueId: String): SearchResult {
         val quoted = JSONObject.quote(catalogueId)
-        return try {
-            val fetched = probe(call(fetchScript("'/search/products?q=' + encodeURIComponent($quoted)")))
-            if (fetched.serverError) {
-                Log.w(TAG, "id search $catalogueId HTTP ${fetched.status} error page")
-                val product = probe(call(fetchScript("'/product/' + encodeURIComponent($quoted)")))
-                if (product.serverError) {
-                    throw java.io.IOException("Coles search HTTP ${fetched.status}")
-                }
-                return SearchResult(ColesCatalogue.hitsFromNextData(product.next), "")
+        val buildId = cachedBuildId
+        if (!buildId.isNullOrBlank()) {
+            val quotedBuild = JSONObject.quote(buildId)
+            val nd = runCatching {
+                probe(
+                    call(
+                        fetchJsonScript(
+                            "'/_next/data/' + encodeURIComponent($quotedBuild) + '/en/search/products.json?q=' + encodeURIComponent($quoted)",
+                            credentials = "omit",
+                        ),
+                    ),
+                )
+            }.getOrNull()
+            if (nd != null) {
+                if (nd.status == 404) cachedBuildId = null
+                if (nd.hits.isNotEmpty()) return SearchResult(nd.hits, "", false)
             }
-            SearchResult(ColesCatalogue.hitsFromNextData(fetched.next), "")
-        } catch (e: BlockedException) {
-            throw e
-        } catch (e: java.io.IOException) {
-            throw e
-        } catch (_: Exception) {
-            SearchResult(emptyList(), "")
         }
+
+        // Direct product page works both cookieless and with session cookies.
+        for (cred in listOf("omit", "same-origin")) {
+            val product = runCatching {
+                probe(call(fetchHtmlScript("'/product/' + encodeURIComponent($quoted)", credentials = cred)))
+            }.getOrNull() ?: continue
+            product.buildId?.let { cachedBuildId = it }
+            if (product.hits.isNotEmpty()) return SearchResult(product.hits, "", false)
+        }
+        return SearchResult(emptyList(), "", false)
     }
 
-    private fun fetchScript(pathExpr: String): String = """
+    private fun fetchJsonScript(pathExpr: String, credentials: String): String = """
         if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
-        const r = await fetch($pathExpr, {credentials: 'same-origin', headers: {'Accept': 'text/html'}});
+        const r = await fetch($pathExpr, {
+          credentials: '$credentials',
+          headers: {'Accept': 'application/json', 'x-nextjs-data': '1'}
+        });
+        const text = await r.text();
+        return JSON.stringify({
+          probe: true,
+          kind: 'json',
+          status: r.status,
+          len: text.length,
+          blocked: r.status === 429 || /Pardon Our Interruption/i.test(text),
+          challenge: /_Incapsula_Resource|reeseSkipExpirationCheck/i.test(text) && text.length < 10000,
+          next: text.trim().startsWith('{') ? text : ''
+        });
+    """.trimIndent()
+
+    private fun fetchHtmlScript(pathExpr: String, credentials: String): String = """
+        if (!/(^|\.)coles\.com\.au${'$'}/.test(location.hostname)) throw new Error('WRONG_SITE');
+        const r = await fetch($pathExpr, {
+          credentials: '$credentials',
+          headers: {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
+        });
         const html = await r.text();
-        if (r.status === 429 || /Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
         const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-        return JSON.stringify({probe: true, status: r.status, next: m ? m[1] : ''});
+        return JSON.stringify({
+          probe: true,
+          kind: 'html',
+          status: r.status,
+          len: html.length,
+          blocked: r.status === 429 || /Pardon Our Interruption/i.test(html),
+          challenge: (!m && html.length < 10000) || (/_Incapsula_Resource|reeseSkipExpirationCheck/i.test(html) && !m),
+          next: m ? m[1] : ''
+        });
     """.trimIndent()
 
     private fun domScript(): String = """
         const html = document.documentElement ? document.documentElement.innerHTML : '';
-        if (/Pardon Our Interruption/i.test(html)) throw new Error('BLOCKED');
         const next = document.getElementById('__NEXT_DATA__');
-        return JSON.stringify({probe: true, status: 0, next: next && next.textContent ? next.textContent : ''});
+        return JSON.stringify({
+          probe: true,
+          kind: 'dom',
+          status: 0,
+          len: html.length,
+          blocked: /Pardon Our Interruption/i.test(html),
+          challenge: !next && html.length < 10000,
+          next: next && next.textContent ? next.textContent : ''
+        });
     """.trimIndent()
 
-    private data class PageProbe(val status: Int, val next: String, val serverError: Boolean)
+    private data class PageProbe(
+        val status: Int,
+        val next: String,
+        val hits: List<CatalogueHit>,
+        val buildId: String?,
+        val serverError: Boolean,
+        val blocked: Boolean,
+        val challengeShell: Boolean,
+    )
 
     private fun probe(raw: String): PageProbe {
         val obj = runCatching { JSONObject(raw) }.getOrNull()
         if (obj == null || !obj.optBoolean("probe")) {
-            return PageProbe(0, raw, isErrorNextData(raw))
+            val err = ColesCatalogue.isErrorNextData(raw)
+            return PageProbe(
+                status = 0,
+                next = raw,
+                hits = if (err) emptyList() else ColesCatalogue.hitsFromNextData(raw),
+                buildId = ColesCatalogue.extractBuildId(raw),
+                serverError = err,
+                blocked = false,
+                challengeShell = raw.isBlank(),
+            )
         }
         val status = obj.optInt("status")
         val next = obj.optString("next")
-        val serverError = status >= 500 || isErrorNextData(next)
-        return PageProbe(status, next, serverError)
-    }
-
-    private fun isErrorNextData(next: String): Boolean {
-        if (next.isBlank()) return false
-        val root = runCatching { JSONObject(next) }.getOrNull() ?: return false
-        if (root.optString("page") == "/_error") return true
-        val err = root.optJSONObject("err") ?: return false
-        return err.optInt("statusCode") >= 500
+        val blocked = obj.optBoolean("blocked")
+        val challenge = obj.optBoolean("challenge")
+        val serverError = status >= 500 || ColesCatalogue.isErrorNextData(next)
+        val hits = if (blocked || serverError) emptyList() else ColesCatalogue.hitsFromNextData(next)
+        val buildId = ColesCatalogue.extractBuildId(next)
+        return PageProbe(
+            status = status,
+            next = next,
+            hits = hits,
+            buildId = buildId,
+            serverError = serverError,
+            blocked = blocked,
+            challengeShell = challenge,
+        )
     }
 
     private suspend fun call(body: String): String {
@@ -299,10 +459,13 @@ class ColesPriceSync(private val webSession: WebSession?) {
         }
     }
 
-    private data class SearchResult(val hits: List<CatalogueHit>, val emptyHint: String)
+    private data class SearchResult(
+        val hits: List<CatalogueHit>,
+        val emptyHint: String,
+        val retryableEmpty: Boolean = false,
+    )
 
     private companion object {
         const val TAG = "ColesPrice"
     }
 }
-

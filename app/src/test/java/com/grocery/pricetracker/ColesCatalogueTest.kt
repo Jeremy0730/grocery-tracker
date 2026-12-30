@@ -65,4 +65,72 @@ class ColesCatalogueTest {
             </script></html>
         """
     }
+
+
+    @Test
+    fun extractsBuildIdAndDetectsErrorPage() {
+        val okJson = """{"buildId":"abc123-build","page":"/search/products","props":{"pageProps":{}}}"""
+        assertEquals("abc123-build", ColesCatalogue.extractBuildId(okJson))
+        assertEquals(false, ColesCatalogue.isErrorNextData(okJson))
+
+        val errJson = """{"props":{"pageProps":{"statusCode":500}},"page":"/_error","buildId":"abc123-build"}"""
+        assertEquals("abc123-build", ColesCatalogue.extractBuildId(errJson))
+        assertEquals(true, ColesCatalogue.isErrorNextData(errJson))
+        assertEquals(0, ColesCatalogue.hitsFromNextData(errJson).size)
+    }
+
+    @Test
+    fun parsesCapturedNextDataSearchJsonForProduce() {
+        // Real structure returned by /_next/data/<buildId>/en/search/products.json?q=Iceberg%20Lettuce
+        val payload = """
+        {
+          "pageProps": {
+            "searchResults": {
+              "results": [
+                {
+                  "_type": "PRODUCT",
+                  "id": 401823,
+                  "name": "Iceberg Lettuce",
+                  "brand": "Coles",
+                  "size": "1 each",
+                  "imageUris": [{"uri": "/4/401823.jpg"}],
+                  "pricing": {
+                    "now": 3.5,
+                    "was": 0,
+                    "unit": {"price": 3.5, "ofMeasureQuantity": 1, "ofMeasureUnits": "ea"}
+                  }
+                },
+                {
+                  "_type": "PRODUCT",
+                  "id": 1198515,
+                  "name": "Thick & Creamy Mango Passionfruit Yoghurt",
+                  "brand": "Dairy Farmers",
+                  "size": "150g",
+                  "imageUris": [{"uri": "/1/1198515.jpg"}],
+                  "pricing": {
+                    "now": 1.95,
+                    "was": 3.3,
+                    "promotionType": "SPECIAL",
+                    "offerDescription": "1/2 Price",
+                    "unit": {"price": 1.3, "ofMeasureQuantity": 100, "ofMeasureUnits": "g"}
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """.trimIndent()
+        val hits = ColesCatalogue.hitsFromNextData(payload)
+        assertEquals(2, hits.size)
+        val lettuce = hits[0]
+        assertEquals(401823, lettuce.id)
+        assertEquals(350L, lettuce.priceCents)
+        assertEquals(null, lettuce.wasPriceCents)
+        val yoghurt = hits[1]
+        assertEquals(1198515, yoghurt.id)
+        assertEquals(195L, yoghurt.priceCents)
+        assertEquals(330L, yoghurt.wasPriceCents)
+        assertEquals(130L, yoghurt.unitPriceCents)
+        assertEquals("100g", yoghurt.unitMeasure)
+    }
 }

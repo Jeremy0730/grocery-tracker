@@ -418,5 +418,11 @@
     <string name="radar_partial_retry">已同步 %1$d 项，剩余 %2$d 项将稍后自动补抓</string>
     <string name="radar_already_synced">本周 %1$d 项关注商品均已同步</string>
     <string name="radar_was_price">原价 %1$s</string>
+    <string name="radar_opening_woolworths">打开 Woolworths 检查关注商品价格…</string>
+    <string name="radar_notif_partial">半价雷达有项目待重试</string>
+    <string name="radar_last_error">上次同步异常：%1$s</string>
+    <string name="radar_err_blocked">网站暂时拦截了在线查询，将稍后自动重试</string>
+    <string name="radar_err_server">超市搜索服务临时报错（HTTP 500），将自动重试</string>
+    <string name="radar_err_unavailable">超市网站暂时不可用（HTTP 503），将稍后自动重试</string>
 </resources>
 

@@ -646,11 +646,11 @@ class Repository(private val db: AppDatabase) {
     }
 
 
-    /** Watch IDs that already have an online Coles catalogue snapshot for [weekStart]. */
+    /** Watch IDs that already have an online catalogue snapshot (Coles or Woolworths) for [weekStart]. */
     suspend fun capturedColesWatchIdsForWeek(weekStart: Long): Set<Long> =
         dao.snapshotsForWeek(weekStart)
             .asSequence()
-            .filter { it.source == SOURCE_COLES }
+            .filter { it.source == SOURCE_COLES || it.source == SOURCE_WOOLWORTHS }
             .map { it.watchId }
             .toSet()
 
@@ -663,6 +663,7 @@ class Repository(private val db: AppDatabase) {
 
     companion object {
         const val SOURCE_COLES = "coles_catalogue"
+        const val SOURCE_WOOLWORTHS = "woolworths_catalogue"
         const val SOURCE_SHELF = "shelf_check"
         const val SOURCE_MANUAL = "manual"
     }

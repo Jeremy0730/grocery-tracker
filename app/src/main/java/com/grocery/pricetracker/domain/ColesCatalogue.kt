@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToLong
 
-/** Reads Coles catalogue rows out of a search page's `__NEXT_DATA__` JSON. */
+/** Reads Coles catalogue rows out of a search or product page's `__NEXT_DATA__` or `_next/data` JSON. */
 object ColesCatalogue {
     private val nextData = Regex(
         """<script id="__NEXT_DATA__" type="application/json">([\s\S]*?)</script>""",
@@ -18,9 +18,29 @@ object ColesCatalogue {
     fun hitsFromNextData(json: String): List<CatalogueHit> {
         if (json.isBlank()) return emptyList()
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+        if (isErrorRoot(root)) return emptyList()
         val found = LinkedHashMap<Int, CatalogueHit>()
         walk(root, found)
         return found.values.take(24)
+    }
+
+    fun extractBuildId(json: String): String? {
+        if (json.isBlank()) return null
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        return root.optString("buildId").trim().ifBlank { null }
+    }
+
+    fun isErrorNextData(json: String): Boolean {
+        if (json.isBlank()) return false
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return false
+        return isErrorRoot(root)
+    }
+
+    private fun isErrorRoot(root: JSONObject): Boolean {
+        if (root.optString("page") == "/_error") return true
+        val err = root.optJSONObject("err")
+        if (err != null && err.optInt("statusCode") >= 500) return true
+        return false
     }
 
     private fun walk(node: Any?, found: LinkedHashMap<Int, CatalogueHit>) {
@@ -67,8 +87,9 @@ object ColesCatalogue {
         if (pricing == null) return PricingFields()
         val now = moneyToCents(pricing.opt("now"))
             ?: moneyToCents(pricing.opt("price"))
-        val was = moneyToCents(pricing.opt("was"))
-            ?: moneyToCents(pricing.opt("wasPrice"))
+        val was = (moneyToCents(pricing.opt("was"))
+            ?: moneyToCents(pricing.opt("wasPrice")))
+            ?.takeIf { it > 0L && (now == null || it > now) }
         val unit = pricing.optJSONObject("unit")
         val unitCents = moneyToCents(unit?.opt("price"))
             ?: moneyToCents(pricing.opt("unitPrice"))
