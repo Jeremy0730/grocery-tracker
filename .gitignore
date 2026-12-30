@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+.idea/
+.DS_Store
+build/
+local.properties
+captures/
+*.apk
+*.ap_
+*.aab
+output.json
+.kotlin/
+keystore.properties
+*.jks
+*.keystore
+# Local device data and scratch files (personal data, never commit)
+.device/

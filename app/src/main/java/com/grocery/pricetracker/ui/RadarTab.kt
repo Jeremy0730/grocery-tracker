@@ -1,0 +1,346 @@
+package com.grocery.pricetracker.ui
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grocery.pricetracker.R
+import com.grocery.pricetracker.data.WatchItemRow
+import com.grocery.pricetracker.domain.DealState
+import com.grocery.pricetracker.domain.DealVerdict
+import com.grocery.pricetracker.domain.HalfPriceCycle
+import com.grocery.pricetracker.domain.Money
+import com.grocery.pricetracker.domain.PriceObservation
+import com.grocery.pricetracker.domain.UnitBasis
+import com.grocery.pricetracker.domain.UnitPrice
+import com.grocery.pricetracker.model.Store
+import com.grocery.pricetracker.sync.SyncService
+import kotlinx.coroutines.launch
+
+@Composable
+fun RadarTab(vm: AppViewModel, onOpenProduct: (Long) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val watchlist by vm.repo.observeWatchlist().collectAsStateWithLifecycle(emptyList())
+    val status by SyncService.status.collectAsStateWithLifecycle()
+    val running = status?.running == true && status?.task == SyncService.TASK_PRICES
+    var editingTarget by remember { mutableStateOf<WatchItemRow?>(null) }
+    var verdicts by remember { mutableStateOf<Map<Long, DealVerdict>>(emptyMap()) }
+
+    LaunchedEffect(watchlist) {
+        val map = LinkedHashMap<Long, DealVerdict>()
+        for (row in watchlist) {
+            val snaps = vm.repo.snapshotsForWatch(row.id)
+            val observations = snaps.map {
+                PriceObservation(
+                    weekStart = it.weekStart,
+                    priceCents = it.priceCents,
+                    wasPriceCents = it.wasPriceCents,
+                    unitPriceCents = it.unitPriceCents,
+                    unitBasis = runCatching { UnitBasis.valueOf(it.unitBasis) }.getOrDefault(UnitBasis.EACH),
+                    promoLabel = it.promoLabel,
+                )
+            }
+            map[row.id] = HalfPriceCycle.analyse(observations, targetUnitCents = row.targetUnitPriceCents)
+        }
+        verdicts = map
+    }
+
+    val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        SyncService.startPrices(context)
+    }
+    fun refreshNow() {
+        if (running) return
+        if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else SyncService.startPrices(context)
+    }
+
+    val dealCount = verdicts.values.count {
+        it.state == DealState.RECORD_LOW || it.state == DealState.HALF_PRICE || it.state == DealState.BELOW_TARGET
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        item {
+            GradientHeader(
+                title = stringResource(R.string.radar_title),
+                subtitle = stringResource(R.string.radar_subtitle),
+                actions = {
+                    IconButton(onClick = { refreshNow() }, enabled = !running) {
+                        Icon(Icons.Default.Refresh, stringResource(R.string.radar_refresh), tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                },
+            ) {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeaderStat(
+                        label = stringResource(R.string.radar_watching),
+                        value = "${watchlist.size}",
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Filled.Radar,
+                    )
+                    HeaderStat(
+                        label = stringResource(R.string.radar_deals),
+                        value = "$dealCount",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (running) {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(
+                        status?.message.orEmpty(),
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+
+        if (watchlist.isEmpty()) {
+            item {
+                Card(
+                    Modifier.padding(16.dp).fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    Column(Modifier.padding(20.dp)) {
+                        Icon(Icons.Outlined.Radar, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(8.dp))
+                        Text(stringResource(R.string.radar_empty_title), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.radar_empty_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        items(watchlist, key = { it.id }) { row ->
+            val verdict = verdicts[row.id]
+            RadarWatchCard(
+                row = row,
+                verdict = verdict,
+                onOpen = { onOpenProduct(row.productId) },
+                onEditTarget = { editingTarget = row },
+                onToggle = { enabled ->
+                    scope.launch { vm.repo.setWatchEnabled(row.id, enabled) }
+                },
+                onRemove = {
+                    scope.launch { vm.repo.removeWatch(row.id) }
+                },
+            )
+        }
+    }
+
+    val targetRow = editingTarget
+    if (targetRow != null) {
+        var text by remember(targetRow.id) {
+            mutableStateOf(targetRow.targetUnitPriceCents?.let { Money.formatPlain(it) }.orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = { editingTarget = null },
+            title = { Text(stringResource(R.string.radar_target_title)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(R.string.radar_target_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text(stringResource(R.string.radar_target_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val cents = text.trim().takeIf { it.isNotEmpty() }?.let { Money.parse(it) }
+                        vm.repo.setWatchTarget(targetRow.id, cents)
+                        editingTarget = null
+                    }
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTarget = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RadarWatchCard(
+    row: WatchItemRow,
+    verdict: DealVerdict?,
+    onOpen: () -> Unit,
+    onEditTarget: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Card(
+        onClick = onOpen,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ProductImage(path = row.imagePath, name = row.productName, size = 44.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        row.productName,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StoreBadge(row.store)
+                        if (!row.enabled) {
+                            Text(
+                                stringResource(R.string.radar_paused),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (verdict != null) {
+                Spacer(Modifier.height(10.dp))
+                DealBadge(verdict.state)
+                val unit = verdict.currentUnitCents
+                val basis = verdict.currentBasis
+                if (unit != null && basis != null) {
+                    Text(
+                        UnitPrice.format(unit, basis),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                val stats = verdict.stats
+                val parts = buildList {
+                    stats.historicalLowUnitCents?.let {
+                        add(stringResource(R.string.radar_stat_low, Money.format(it)))
+                    }
+                    stats.medianIntervalDays?.let {
+                        add(stringResource(R.string.radar_stat_cycle, it.toString()))
+                    }
+                    stats.daysSinceHalfPrice?.let {
+                        add(stringResource(R.string.radar_stat_since, it.toString()))
+                    }
+                }
+                if (parts.isNotEmpty()) {
+                    Text(
+                        parts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+
+            Row(
+                Modifier.padding(top = 8.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val target = row.targetUnitPriceCents
+                FilterChip(
+                    selected = target != null,
+                    onClick = onEditTarget,
+                    label = {
+                        Text(
+                            if (target != null) {
+                                stringResource(R.string.radar_target_value, Money.format(target))
+                            } else {
+                                stringResource(R.string.radar_set_target)
+                            },
+                        )
+                    },
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { onToggle(!row.enabled) }) {
+                    Text(stringResource(if (row.enabled) R.string.radar_pause else R.string.radar_resume))
+                }
+                TextButton(onClick = onRemove) { Text(stringResource(R.string.remove)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun DealBadge(state: DealState) {
+    val (label, color) = when (state) {
+        DealState.RECORD_LOW -> stringResource(R.string.radar_badge_record_low) to MaterialTheme.colorScheme.tertiary
+        DealState.HALF_PRICE -> stringResource(R.string.radar_badge_half_price) to MaterialTheme.colorScheme.primary
+        DealState.BELOW_TARGET -> stringResource(R.string.radar_badge_below_target) to MaterialTheme.colorScheme.secondary
+        DealState.APPROACHING_CYCLE -> stringResource(R.string.radar_badge_wait) to MaterialTheme.colorScheme.outline
+        DealState.MINOR_PROMO -> stringResource(R.string.radar_badge_minor) to MaterialTheme.colorScheme.onSurfaceVariant
+        DealState.INSUFFICIENT_DATA -> stringResource(R.string.radar_badge_need_data) to MaterialTheme.colorScheme.onSurfaceVariant
+        DealState.WATCHING -> stringResource(R.string.radar_badge_watching) to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(
+        label,
+        color = color,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
